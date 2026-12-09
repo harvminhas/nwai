@@ -35,6 +35,11 @@ import { getParentCategory } from "../src/lib/categoryTaxonomy";
 import { getRangeMonths, getCurrentMonth, type TimeRange } from "../src/lib/rangeUtils";
 import { buildAccountSlug, getAccountSlug } from "../src/lib/accountSlug";
 import { maskAccountNumber } from "../src/lib/accountMasking";
+import { computeStatementCoverage } from "../src/lib/statementCoverage";
+import { buildDailySpend, themeAmountsFromSpending } from "../src/lib/dailySpend";
+import { computeMonthSpending } from "../src/lib/spendingMetrics";
+import { getSelectableMonths } from "../src/lib/rangeUtils";
+import type { UserStatementSummary } from "../src/lib/types";
 
 const BASELINE_PATH = path.join(__dirname, "regression-baseline.json");
 
@@ -4818,6 +4823,132 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
 
   console.log();
 
+  // ── Check 13: Month dropdown vs Statements coverage grid ──────────────────
+  // An account-month that is green (uploaded) on the Statements page must not
+  // be listed as missing by the Month dropdown on the dashboard (the
+  // completeness behind the Net savings / money-goes months).
+  console.log("\nCheck 13: Account-months uploaded on the Statements page are not 'Missing' in the Month dropdown");
+  let coverageErrors = 0;
+  try {
+    const stmtSnap = await db.collection("statements").where("userId", "==", uid).get();
+    const pageStatements = stmtSnap.docs.map((doc) => {
+      const d = doc.data();
+      const uploadedAt = d.uploadedAt?.toDate?.() ?? d.uploadedAt;
+      return {
+        id: doc.id,
+        uploadedAt: uploadedAt instanceof Date ? uploadedAt.toISOString() : String(uploadedAt),
+        fileName: d.fileName ?? "",
+        statementDate: d.parsedData?.statementDate,
+        bankName: d.parsedData?.bankName,
+        accountId: d.parsedData?.accountId,
+        accountName: d.parsedData?.accountName,
+        accountType: d.parsedData?.accountType,
+        status: d.status ?? "processing",
+      } as UserStatementSummary;
+    });
+    const grid = computeStatementCoverage(pageStatements);
+    // Statements page keys accounts by last 4 digits of accountId; profile statementHistory uses the same.
+    const uploadedByLast4 = new Map<string, Set<string>>();
+    for (const g of grid.groups) {
+      for (const a of g.accounts) {
+        const last4 = (a.accountId ?? "").replace(/\D/g, "").slice(-4) || a.accountSlug;
+        const set = uploadedByLast4.get(last4) ?? new Set<string>();
+        for (const c of a.cells) if (c.state === "uploaded") set.add(c.yearMonth);
+        uploadedByLast4.set(last4, set);
+      }
+    }
+    const statusMap = new Map(
+      (profile.accountStatusRecords ?? []).map((r) => [r.accountSlug, { status: r.status, statusDate: r.statusDate }]),
+    );
+    const dropdown = getSelectableMonths(profile.statementHistory, undefined, statusMap);
+    for (const m of dropdown) {
+      const bad = m.missingAccounts.filter((label) => {
+        const mm = label.match(/•••(\w{4})/);
+        return mm ? uploadedByLast4.get(mm[1])?.has(m.yearMonth) ?? false : false;
+      });
+      const status = m.isComplete ? "complete" : `incomplete, missing: ${m.missingAccounts.join("; ") || "(none listed)"}`;
+      console.log(`    ${m.yearMonth}: ${status}${bad.length ? `  ❌ green on Statements page: ${bad.join("; ")}` : ""}`);
+      if (bad.length > 0) {
+        coverageErrors++;
+        errors.push(`Coverage: ${m.yearMonth} dropdown lists ${bad.join("; ")} as missing but the Statements page shows it uploaded`);
+      }
+    }
+    if (coverageErrors === 0) console.log("  ✓ No account-month is green on Statements yet missing in the Month dropdown");
+    else console.log(`  ❌ FAIL: ${coverageErrors} month(s) disagree`);
+  } catch (err) {
+    console.log(`  ❌ FAIL: Error checking coverage consistency: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push("Coverage: failed to compare Month dropdown with Statements coverage");
+    coverageErrors++;
+  }
+
+  console.log();
+
+  // ── Check 14: Daily spend Month dropdown (single month) vs dashboard spending ──
+  // Picking one month on Tools → Daily spend must give that month's everyday
+  // spending ÷ its calendar days, where everyday spending is taken from the same
+  // computeMonthSpending rows the dashboard uses.
+  console.log("\nCheck 14: Single-month Daily spend matches that month's spending (dashboard source)");
+  let dailySpendMonthErrors = 0;
+  try {
+    const statusMap14 = new Map(
+      (profile.accountStatusRecords ?? []).map((r) => [r.accountSlug, { status: r.status, statusDate: r.statusDate }]),
+    );
+    const dropdown14 = getSelectableMonths(profile.statementHistory, undefined, statusMap14);
+    const home = profile.homeCurrency || "CAD";
+    const fx = profile.fxRates || {};
+    for (const m of dropdown14) {
+      const single = buildDailySpend({
+        expenseTxns: profile.expenseTxns,
+        accountSnapshots: profile.accountSnapshots,
+        debtPaymentHistory: profile.debtPaymentHistory,
+        userReviews: [],
+        fxRates: fx,
+        currency: home,
+        range: "3m",
+        month: m.yearMonth,
+      });
+      const spending = computeMonthSpending(m.yearMonth, profile.expenseTxns, { homeCurrency: home, fxRates: fx });
+      const everyday = themeAmountsFromSpending(spending, { homeCurrency: home, fxRates: fx }).total;
+      const implied = single.everydayDailyRate * single.calendarDays;
+      const ok =
+        single.selectedMonth === m.yearMonth &&
+        single.months.length === 1 &&
+        single.months[0] === m.yearMonth &&
+        Math.abs(implied - everyday) < 0.01;
+      const share = spending.total > 0 ? ((everyday / spending.total) * 100).toFixed(0) : "–";
+      console.log(
+        `    ${m.yearMonth}${m.isComplete ? "" : " (incomplete)"}: daily ${single.everydayDailyRate.toFixed(2)}/day × ${single.calendarDays}d = ${implied.toFixed(2)} | everyday themes ${everyday.toFixed(2)} | all spending (dashboard) ${spending.total.toFixed(2)} (everyday ${share}%) ${ok ? "✓" : "❌"}`,
+      );
+      if (!ok) {
+        dailySpendMonthErrors++;
+        errors.push(`Daily spend single month ${m.yearMonth}: ${implied.toFixed(2)} vs everyday spending ${everyday.toFixed(2)}`);
+      }
+    }
+    // The default 3M chip must be unchanged by the new month option.
+    const def = buildDailySpend({
+      expenseTxns: profile.expenseTxns,
+      accountSnapshots: profile.accountSnapshots,
+      debtPaymentHistory: profile.debtPaymentHistory,
+      userReviews: [],
+      fxRates: fx,
+      currency: home,
+      range: "3m",
+    });
+    if (def.selectedMonth !== null) {
+      dailySpendMonthErrors++;
+      errors.push("Daily spend default unexpectedly has a selected month");
+    }
+    console.log(`    default (3M): ${def.months.join(", ")} · ${def.everydayDailyRate.toFixed(2)}/day`);
+    if (dailySpendMonthErrors === 0) console.log("  ✓ Single-month Daily spend matches spending for every dropdown month");
+    else console.log(`  ❌ FAIL: ${dailySpendMonthErrors} month(s) disagree`);
+  } catch (err) {
+    console.log(`  ❌ FAIL: Error checking single-month daily spend: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push("Daily spend single month: check failed");
+    dailySpendMonthErrors++;
+  }
+
+  console.log();
+
   // Final summary - check ALL error conditions
   const totalFailures = 
     (allErrors ? errors.length : 0) +
@@ -4832,8 +4963,10 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     smokeTestErrors +
     aiFormatErrors +
     privacyErrors +
+    dailySpendMonthErrors +
     planAlignmentErrors +
-    debtPayoffErrors;
+    debtPayoffErrors +
+    coverageErrors;
   
   if (totalFailures > 0) {
     console.log("=".repeat(80));
@@ -4856,6 +4989,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     if (privacyErrors > 0) console.log(`Privacy check failures: ${privacyErrors}`);
     if (planAlignmentErrors > 0) console.log(`Plan alignment check failures: ${planAlignmentErrors}`);
     if (debtPayoffErrors > 0) console.log(`Debt payoff check failures: ${debtPayoffErrors}`);
+    if (coverageErrors > 0) console.log(`Coverage consistency failures: ${coverageErrors}`);
     
     console.log();
     process.exit(1);

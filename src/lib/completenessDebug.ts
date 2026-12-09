@@ -1,3 +1,4 @@
+import { coverageMonthForStatement } from "./statementCoverage";
 /**
  * Diagnostic utilities for debugging month completeness issues.
  * 
@@ -96,7 +97,7 @@ export function getCompletenessDebugInfo(statementHistory: StatementHistoryEntry
     
     for (const stmt of statements) {
       const parsedDate = parseStatementDate(stmt.statementDate, stmt.statementMonth);
-      const assignedMonth = getAssignedMonth(parsedDate);
+      const assignedMonth = coverageMonthForStatement(stmt);
       assignedMonths.add(assignedMonth);
       
       statementDebugInfo.push({

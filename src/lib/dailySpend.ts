@@ -170,6 +170,8 @@ export interface DailySpendCurrentMonth {
 export interface DailySpendResult {
   range: DailySpendRange;
   rangeLabel: string;
+  /** The single month shown when one was picked in the Month dropdown, else null. */
+  selectedMonth: string | null;
   currency: string;
   months: string[];
   priorMonths: string[];
@@ -193,6 +195,12 @@ export interface DailySpendInput {
   fxRates: Record<string, number>;
   currency?: string;
   range?: DailySpendRange;
+  /**
+   * Single month (YYYY-MM) picked in the Month dropdown. When set and the
+   * month is a finished month, the window is just that month. Ignored
+   * otherwise (falls back to `range`).
+   */
+  month?: string | null;
   today?: Date;
   /** Confirmed users/{uid}/sourceMappings — same input Spending drilldown uses. */
   sourceMappings?: Array<{ canonical: string; alias: string; status?: string; type?: string }>;
@@ -223,6 +231,16 @@ function emptyThemeAmounts(): ThemeMonthAmounts {
 function taxonomySubtypeMatch(parent: keyof typeof CATEGORY_TAXONOMY, category: string): string | null {
   const lower = category.trim().toLowerCase();
   return (CATEGORY_TAXONOMY[parent] ?? []).find((s) => s.toLowerCase() === lower) ?? null;
+}
+
+/** YYYY-MM of a finished month (before the current month), else null. */
+export function parseDailySpendMonth(
+  raw: string | null | undefined,
+  today?: Date,
+): string | null {
+  const value = (raw ?? "").trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return null;
+  return value < getCurrentMonth(nowDate(today)) ? value : null;
 }
 
 export function parseDailySpendRange(raw: string | null | undefined): DailySpendRange {
@@ -923,11 +941,17 @@ export function buildDailySpend(input: DailySpendInput): DailySpendResult {
 
   const allMonths = availableYearMonths(input.expenseTxns);
   const completeMonths = completeMonthsWithData(allMonths, { currentMonth: currentYm });
-  const windowMonths = monthsForCashFlowAverage(allMonths, {
-    lastNComplete: lastN,
-    currentMonth: currentYm,
-  });
-  const priorMonths = priorWindowMonths(completeMonths, windowMonths);
+  const selectedMonth = parseDailySpendMonth(input.month, today);
+  const windowMonths = selectedMonth
+    ? [selectedMonth]
+    : monthsForCashFlowAverage(allMonths, {
+        lastNComplete: lastN,
+        currentMonth: currentYm,
+      });
+  // Single month: compare against the most recent finished month before it.
+  const priorMonths = selectedMonth
+    ? completeMonths.filter((m) => m < selectedMonth).slice(-1)
+    : priorWindowMonths(completeMonths, windowMonths);
 
   const monthCache = new Map<string, MonthSpending>();
   const spendingFor = (yearMonth: string): MonthSpending => {
@@ -1048,7 +1072,10 @@ export function buildDailySpend(input: DailySpendInput): DailySpendResult {
 
   return {
     range,
-    rangeLabel: rangeAverageLabel(range),
+    rangeLabel: selectedMonth
+      ? compactMonthRangeLabel([selectedMonth]).toUpperCase()
+      : rangeAverageLabel(range),
+    selectedMonth,
     currency,
     months: windowMonths,
     priorMonths,
