@@ -48,6 +48,8 @@ import {
   TRACKER_ACTION_CLASS,
 } from "./dailySpendReadLayout";
 import { ThemeDetailModal } from "./ThemeDetailModal";
+import { MonthDropdown } from "@/components/MonthDropdown";
+import type { SelectableMonth, TimeRange } from "@/lib/rangeUtils";
 import { TrackerCard } from "./TrackerCard";
 
 const RANGE_BUTTON_LABEL: Record<DailySpendRange, string> = {
@@ -56,7 +58,10 @@ const RANGE_BUTTON_LABEL: Record<DailySpendRange, string> = {
   "12m": "12M",
 };
 
-type DailySpendPayload = DailySpendResult & { tracker: DailySpendTrackerView | null };
+type DailySpendPayload = DailySpendResult & {
+  tracker: DailySpendTrackerView | null;
+  selectableMonths?: SelectableMonth[];
+};
 
 function money(amount: number, currency: string): string {
   return formatCurrency(amount, currency, undefined, true);
@@ -104,6 +109,8 @@ export default function DailySpendPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [range, setRange] = useState<DailySpendRange>("3m");
+  // Single month from the Month dropdown; null while a 3M/6M/12M chip is active.
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const [data, setData] = useState<DailySpendPayload | null>(null);
   // What-if chips. Start on the themes a tracker can cover; Housing stays
   // available for the preview but is never tracked.
@@ -133,7 +140,8 @@ export default function DailySpendPage() {
     setError(null);
     (async () => {
       try {
-        const res = await fetch(`/api/user/daily-spend?range=${range}`, {
+        const monthParam = selectedMonth ? `&month=${selectedMonth}` : "";
+        const res = await fetch(`/api/user/daily-spend?range=${range}${monthParam}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: abort.signal,
         });
@@ -151,7 +159,7 @@ export default function DailySpendPage() {
       }
     })();
     return () => abort.abort();
-  }, [token, range]);
+  }, [token, range, selectedMonth]);
 
   // When a tracker loads (or restarts), show its themes on the chips.
   const trackerKey = data?.tracker
@@ -162,6 +170,15 @@ export default function DailySpendPage() {
     setSelectedThemeIds(new Set(data.tracker.record.trackedThemes));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackerKey]);
+
+  // Chips and the Month dropdown are exclusive: picking one clears the other.
+  const handleRangeChange = (next: DailySpendRange) => {
+    setRange(next);
+    setSelectedMonth(null);
+  };
+  const handleMonthChange = (value: TimeRange) => {
+    if (value.startsWith("month:")) setSelectedMonth(value.substring(6));
+  };
 
   const usualDaily = useMemo(() => {
     if (!data) return 0;
@@ -206,7 +223,12 @@ export default function DailySpendPage() {
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ targetDaily: target, range, trackedThemes: trackableSelection }),
+        body: JSON.stringify({
+          targetDaily: target,
+          range,
+          month: selectedMonth,
+          trackedThemes: trackableSelection,
+        }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -272,7 +294,13 @@ export default function DailySpendPage() {
     return (
       <div className={PAGE_CLASS}>
         <div className={PAGE_INNER_CLASS}>
-          <Header range={range} onRangeChange={setRange} />
+          <Header
+            range={range}
+            selectedMonth={selectedMonth}
+            selectableMonths={data?.selectableMonths ?? []}
+            onRangeChange={handleRangeChange}
+            onMonthChange={handleMonthChange}
+          />
           <div className={CARD_CLASS}>
             <p className="text-sm text-gray-600">
               Upload a statement to see what everyday spending costs per day.
@@ -291,7 +319,13 @@ export default function DailySpendPage() {
     <>
     <div className={PAGE_CLASS}>
       <div className={PAGE_INNER_CLASS}>
-        <Header range={range} onRangeChange={setRange} />
+        <Header
+            range={range}
+            selectedMonth={selectedMonth}
+            selectableMonths={data?.selectableMonths ?? []}
+            onRangeChange={handleRangeChange}
+            onMonthChange={handleMonthChange}
+          />
 
         <div className={COLUMNS_CLASS}>
           <div className={STACK_CLASS}>
@@ -562,10 +596,16 @@ export default function DailySpendPage() {
 
 function Header({
   range,
+  selectedMonth,
+  selectableMonths,
   onRangeChange,
+  onMonthChange,
 }: {
   range: DailySpendRange;
+  selectedMonth: string | null;
+  selectableMonths: SelectableMonth[];
   onRangeChange: (range: DailySpendRange) => void;
+  onMonthChange: (value: TimeRange) => void;
 }) {
   return (
     <div className={HEADER_CLASS}>
@@ -573,19 +613,30 @@ function Header({
         <h1 className={TITLE_CLASS}>Daily spend</h1>
         <p className={SUBTITLE_CLASS}>What your everyday spending costs per day</p>
       </div>
-      <div className={RANGE_TOGGLE_CLASS} role="group" aria-label="Average window">
-        {DAILY_SPEND_RANGES.map((value) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => onRangeChange(value)}
-            className={`rounded-full px-3 py-1 text-sm font-medium ${
-              range === value ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
-            }`}
-          >
-            {RANGE_BUTTON_LABEL[value]}
-          </button>
-        ))}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className={RANGE_TOGGLE_CLASS} role="group" aria-label="Average window">
+          {DAILY_SPEND_RANGES.map((value) => {
+            const active = selectedMonth == null && range === value;
+            return (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onRangeChange(value)}
+                className={`rounded-full px-3 py-1 text-sm font-medium ${
+                  active ? "bg-gray-900 text-white" : "text-gray-600 hover:text-gray-900"
+                }`}
+              >
+                {RANGE_BUTTON_LABEL[value]}
+              </button>
+            );
+          })}
+        </div>
+        <MonthDropdown
+          months={selectableMonths}
+          selectedMonth={selectedMonth}
+          onChange={onMonthChange}
+        />
       </div>
     </div>
   );

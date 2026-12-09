@@ -113,3 +113,19 @@ describe("daily spend page layout", () => {
     expect(modal).toContain("{!split && (");
   });
 });
+
+describe("daily spend Month dropdown", () => {
+  it("adds the shared dashboard MonthDropdown beside the 3M/6M/12M chips without removing them", () => {
+    expect(page).toContain('import { MonthDropdown } from "@/components/MonthDropdown"');
+    expect(page).toContain("DAILY_SPEND_RANGES.map");
+    expect(page).toContain("<MonthDropdown");
+    // chips and dropdown are exclusive
+    expect(page).toContain("setSelectedMonth(null)");
+    expect(page).toContain('value.startsWith("month:")');
+    // default unchanged
+    expect(page).toContain('useState<DailySpendRange>("3m")');
+    expect(page).toContain("useState<string | null>(null)");
+    // What-if chips still there
+    expect(page).toContain("DAILY_SPEND_THEMES.map");
+  });
+});

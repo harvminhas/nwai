@@ -36,6 +36,8 @@ import { getRangeMonths, getCurrentMonth, type TimeRange } from "../src/lib/rang
 import { buildAccountSlug, getAccountSlug } from "../src/lib/accountSlug";
 import { maskAccountNumber } from "../src/lib/accountMasking";
 import { computeStatementCoverage } from "../src/lib/statementCoverage";
+import { buildDailySpend, themeAmountsFromSpending } from "../src/lib/dailySpend";
+import { computeMonthSpending } from "../src/lib/spendingMetrics";
 import { getSelectableMonths } from "../src/lib/rangeUtils";
 import type { UserStatementSummary } from "../src/lib/types";
 
@@ -4881,6 +4883,72 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
 
   console.log();
 
+  // ── Check 14: Daily spend Month dropdown (single month) vs dashboard spending ──
+  // Picking one month on Tools → Daily spend must give that month's everyday
+  // spending ÷ its calendar days, where everyday spending is taken from the same
+  // computeMonthSpending rows the dashboard uses.
+  console.log("\nCheck 14: Single-month Daily spend matches that month's spending (dashboard source)");
+  let dailySpendMonthErrors = 0;
+  try {
+    const statusMap14 = new Map(
+      (profile.accountStatusRecords ?? []).map((r) => [r.accountSlug, { status: r.status, statusDate: r.statusDate }]),
+    );
+    const dropdown14 = getSelectableMonths(profile.statementHistory, undefined, statusMap14);
+    const home = profile.homeCurrency || "CAD";
+    const fx = profile.fxRates || {};
+    for (const m of dropdown14) {
+      const single = buildDailySpend({
+        expenseTxns: profile.expenseTxns,
+        accountSnapshots: profile.accountSnapshots,
+        debtPaymentHistory: profile.debtPaymentHistory,
+        userReviews: [],
+        fxRates: fx,
+        currency: home,
+        range: "3m",
+        month: m.yearMonth,
+      });
+      const spending = computeMonthSpending(m.yearMonth, profile.expenseTxns, { homeCurrency: home, fxRates: fx });
+      const everyday = themeAmountsFromSpending(spending, { homeCurrency: home, fxRates: fx }).total;
+      const implied = single.everydayDailyRate * single.calendarDays;
+      const ok =
+        single.selectedMonth === m.yearMonth &&
+        single.months.length === 1 &&
+        single.months[0] === m.yearMonth &&
+        Math.abs(implied - everyday) < 0.01;
+      const share = spending.total > 0 ? ((everyday / spending.total) * 100).toFixed(0) : "–";
+      console.log(
+        `    ${m.yearMonth}${m.isComplete ? "" : " (incomplete)"}: daily ${single.everydayDailyRate.toFixed(2)}/day × ${single.calendarDays}d = ${implied.toFixed(2)} | everyday themes ${everyday.toFixed(2)} | all spending (dashboard) ${spending.total.toFixed(2)} (everyday ${share}%) ${ok ? "✓" : "❌"}`,
+      );
+      if (!ok) {
+        dailySpendMonthErrors++;
+        errors.push(`Daily spend single month ${m.yearMonth}: ${implied.toFixed(2)} vs everyday spending ${everyday.toFixed(2)}`);
+      }
+    }
+    // The default 3M chip must be unchanged by the new month option.
+    const def = buildDailySpend({
+      expenseTxns: profile.expenseTxns,
+      accountSnapshots: profile.accountSnapshots,
+      debtPaymentHistory: profile.debtPaymentHistory,
+      userReviews: [],
+      fxRates: fx,
+      currency: home,
+      range: "3m",
+    });
+    if (def.selectedMonth !== null) {
+      dailySpendMonthErrors++;
+      errors.push("Daily spend default unexpectedly has a selected month");
+    }
+    console.log(`    default (3M): ${def.months.join(", ")} · ${def.everydayDailyRate.toFixed(2)}/day`);
+    if (dailySpendMonthErrors === 0) console.log("  ✓ Single-month Daily spend matches spending for every dropdown month");
+    else console.log(`  ❌ FAIL: ${dailySpendMonthErrors} month(s) disagree`);
+  } catch (err) {
+    console.log(`  ❌ FAIL: Error checking single-month daily spend: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push("Daily spend single month: check failed");
+    dailySpendMonthErrors++;
+  }
+
+  console.log();
+
   // Final summary - check ALL error conditions
   const totalFailures = 
     (allErrors ? errors.length : 0) +
@@ -4895,6 +4963,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     smokeTestErrors +
     aiFormatErrors +
     privacyErrors +
+    dailySpendMonthErrors +
     planAlignmentErrors +
     debtPayoffErrors +
     coverageErrors;
