@@ -105,6 +105,25 @@ function pickBestAccountName(names: string[], uploadDates: string[]): string {
 }
 
 /**
+ * The month a statement is filed under on the Statements coverage grid: the
+ * calendar month of its statement date (a CSV import stores the 1st of the
+ * month it covers). Falls back to the stored statement month.
+ *
+ * This is the ONE rule for "which month does this statement cover". The Month
+ * dropdown and window completeness checks use it too, so an account-month that
+ * is green on the Statements page is never reported missing elsewhere.
+ */
+export function coverageMonthForStatement(stmt: {
+  statementDate?: string | null;
+  statementMonth?: string | null;
+}): string {
+  const fromDate = (stmt.statementDate ?? "").slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(fromDate)) return fromDate;
+  const fromMonth = (stmt.statementMonth ?? "").slice(0, 7);
+  return /^\d{4}-\d{2}$/.test(fromMonth) ? fromMonth : "";
+}
+
+/**
  * Compute coverage grid data from statements.
  * 
  * Uses the canonical account slug from accountSlug.ts to deduplicate accounts
@@ -138,7 +157,7 @@ export function computeStatementCoverage(
     
     // Use canonical slug from accountSlug.ts (primarily last 4 digits)
     const slug = getAccountSlug(stmt);
-    const yearMonth = stmt.statementDate.slice(0, 7);
+    const yearMonth = coverageMonthForStatement(stmt);
     
     if (!accountMap.has(slug)) {
       accountMap.set(slug, {

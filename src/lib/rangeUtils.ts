@@ -8,6 +8,7 @@ import { completeMonthsWithData, monthsForCashFlowAverage } from "./cashFlowAver
 import { formatMonthYear } from "./dateFormatting";
 import { getCurrentMonth as calendarMonth, getLastCompleteMonth } from "./monthAnchor";
 import { resolveAccountDisplayName } from "./accountListLabel";
+import { coverageMonthForStatement } from "./statementCoverage";
 
 export type TimeRange = "3mo" | "12mo" | "ytd" | `month:${string}`;
 
@@ -403,7 +404,7 @@ export function getLatestCompleteMonth(
       // Add ALL statements from this active account with their assigned months
       for (const s of statements) {
         const closingDate = parseStatementDate(s.statementDate, s.statementMonth);
-        const assignedMonth = getAssignedMonth(closingDate);
+        const assignedMonth = coverageMonthForStatement(s);
         const closingDay = closingDate.getDate();
         
         activeAccounts.push({
@@ -674,11 +675,7 @@ export function isMonthComplete(
   // Check if all active accounts have at least one statement assigned to exactly this month
   for (const slug of activeSlugs) {
     const statements = statementsBySlug.get(slug)!;
-    const hasExactMonth = statements.some(s => {
-      const closingDate = parseStatementDate(s.statementDate, s.statementMonth);
-      const assignedMonth = getAssignedMonth(closingDate);
-      return assignedMonth === month;
-    });
+    const hasExactMonth = statements.some(s => coverageMonthForStatement(s) === month);
     
     if (!hasExactMonth) {
       return false;
@@ -913,7 +910,7 @@ export function resolveWindowMonths(
           .map(a => {
             const closingDate = parseStatementDate(a.statementDate, a.statementMonth);
             const closingDateStr = closingDate.toISOString().split('T')[0];
-            const assignedMonth = getAssignedMonth(closingDate);
+            const assignedMonth = coverageMonthForStatement(a);
             return {
               slug: a.slug,
               name: a.accountName,
@@ -1055,11 +1052,7 @@ export function getSelectableMonths(
           
           if (hasRecentStatement) {
             // Check if this account has a statement assigned to exactly this month
-            const hasExactMonth = statements.some(s => {
-              const closingDate = parseStatementDate(s.statementDate, s.statementMonth);
-              const assignedMonth = getAssignedMonth(closingDate);
-              return assignedMonth === yearMonth;
-            });
+            const hasExactMonth = statements.some(s => coverageMonthForStatement(s) === yearMonth);
             
             if (!hasExactMonth) {
               isComplete = false;

@@ -35,6 +35,9 @@ import { getParentCategory } from "../src/lib/categoryTaxonomy";
 import { getRangeMonths, getCurrentMonth, type TimeRange } from "../src/lib/rangeUtils";
 import { buildAccountSlug, getAccountSlug } from "../src/lib/accountSlug";
 import { maskAccountNumber } from "../src/lib/accountMasking";
+import { computeStatementCoverage } from "../src/lib/statementCoverage";
+import { getSelectableMonths } from "../src/lib/rangeUtils";
+import type { UserStatementSummary } from "../src/lib/types";
 
 const BASELINE_PATH = path.join(__dirname, "regression-baseline.json");
 
@@ -4818,6 +4821,66 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
 
   console.log();
 
+  // ── Check 13: Month dropdown vs Statements coverage grid ──────────────────
+  // An account-month that is green (uploaded) on the Statements page must not
+  // be listed as missing by the Month dropdown on the dashboard (the
+  // completeness behind the Net savings / money-goes months).
+  console.log("\nCheck 13: Account-months uploaded on the Statements page are not 'Missing' in the Month dropdown");
+  let coverageErrors = 0;
+  try {
+    const stmtSnap = await db.collection("statements").where("userId", "==", uid).get();
+    const pageStatements = stmtSnap.docs.map((doc) => {
+      const d = doc.data();
+      const uploadedAt = d.uploadedAt?.toDate?.() ?? d.uploadedAt;
+      return {
+        id: doc.id,
+        uploadedAt: uploadedAt instanceof Date ? uploadedAt.toISOString() : String(uploadedAt),
+        fileName: d.fileName ?? "",
+        statementDate: d.parsedData?.statementDate,
+        bankName: d.parsedData?.bankName,
+        accountId: d.parsedData?.accountId,
+        accountName: d.parsedData?.accountName,
+        accountType: d.parsedData?.accountType,
+        status: d.status ?? "processing",
+      } as UserStatementSummary;
+    });
+    const grid = computeStatementCoverage(pageStatements);
+    // Statements page keys accounts by last 4 digits of accountId; profile statementHistory uses the same.
+    const uploadedByLast4 = new Map<string, Set<string>>();
+    for (const g of grid.groups) {
+      for (const a of g.accounts) {
+        const last4 = (a.accountId ?? "").replace(/\D/g, "").slice(-4) || a.accountSlug;
+        const set = uploadedByLast4.get(last4) ?? new Set<string>();
+        for (const c of a.cells) if (c.state === "uploaded") set.add(c.yearMonth);
+        uploadedByLast4.set(last4, set);
+      }
+    }
+    const statusMap = new Map(
+      (profile.accountStatusRecords ?? []).map((r) => [r.accountSlug, { status: r.status, statusDate: r.statusDate }]),
+    );
+    const dropdown = getSelectableMonths(profile.statementHistory, undefined, statusMap);
+    for (const m of dropdown) {
+      const bad = m.missingAccounts.filter((label) => {
+        const mm = label.match(/•••(\w{4})/);
+        return mm ? uploadedByLast4.get(mm[1])?.has(m.yearMonth) ?? false : false;
+      });
+      const status = m.isComplete ? "complete" : `incomplete, missing: ${m.missingAccounts.join("; ") || "(none listed)"}`;
+      console.log(`    ${m.yearMonth}: ${status}${bad.length ? `  ❌ green on Statements page: ${bad.join("; ")}` : ""}`);
+      if (bad.length > 0) {
+        coverageErrors++;
+        errors.push(`Coverage: ${m.yearMonth} dropdown lists ${bad.join("; ")} as missing but the Statements page shows it uploaded`);
+      }
+    }
+    if (coverageErrors === 0) console.log("  ✓ No account-month is green on Statements yet missing in the Month dropdown");
+    else console.log(`  ❌ FAIL: ${coverageErrors} month(s) disagree`);
+  } catch (err) {
+    console.log(`  ❌ FAIL: Error checking coverage consistency: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push("Coverage: failed to compare Month dropdown with Statements coverage");
+    coverageErrors++;
+  }
+
+  console.log();
+
   // Final summary - check ALL error conditions
   const totalFailures = 
     (allErrors ? errors.length : 0) +
@@ -4833,7 +4896,8 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     aiFormatErrors +
     privacyErrors +
     planAlignmentErrors +
-    debtPayoffErrors;
+    debtPayoffErrors +
+    coverageErrors;
   
   if (totalFailures > 0) {
     console.log("=".repeat(80));
@@ -4856,6 +4920,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     if (privacyErrors > 0) console.log(`Privacy check failures: ${privacyErrors}`);
     if (planAlignmentErrors > 0) console.log(`Plan alignment check failures: ${planAlignmentErrors}`);
     if (debtPayoffErrors > 0) console.log(`Debt payoff check failures: ${debtPayoffErrors}`);
+    if (coverageErrors > 0) console.log(`Coverage consistency failures: ${coverageErrors}`);
     
     console.log();
     process.exit(1);

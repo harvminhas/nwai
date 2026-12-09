@@ -1,21 +1,19 @@
 /**
- * Tests for closing date assignment rule.
- * 
- * Rule: Statement closing day ≤15 = previous month, ≥16 = current month
- * 
- * Examples:
- * - Oct 21 → October
- * - Nov 3 → October (3 ≤ 15, so previous month)
- * - Oct 31 → October
- * - Oct 15 → September (15 ≤ 15, so previous month)
- * - Oct 16 → October (16 ≥ 16, so current month)
+ * Completeness follows the Statements coverage grid.
+ *
+ * A statement covers the calendar month of its statement date — the same
+ * month the Statements page paints green (coverageMonthForStatement in
+ * statementCoverage.ts). The older closing-day rule (day ≤15 = previous
+ * month) filed CSV imports dated the 1st, and cards closing early in the
+ * next month, under a different month than the Statements page, so the Month
+ * dropdown said "Missing" for months that were green there.
  */
 
 import { describe, it, expect } from 'vitest';
 import { getSelectableMonths, getLatestCompleteMonth, resolveWindowMonths } from '../lib/rangeUtils';
 
 describe('Closing date assignment rule', () => {
-  it('statement closing on 15th counts for previous month', () => {
+  it('statement dated on the 15th covers its own month (Statements page rule)', () => {
     const now = new Date('2026-12-01T00:00:00');
     
     const accountSnapshots = [
@@ -30,14 +28,14 @@ describe('Closing date assignment rule', () => {
     
     const months = getSelectableMonths(accountSnapshots, now);
     
-    // October should be incomplete (statement on 15th counts for Sep)
+    // October is complete: the Statements page files an Oct 15 statement under October
     const octMonth = months.find(m => m.yearMonth === '2026-10');
-    expect(octMonth?.isComplete).toBe(false);
-    expect(octMonth?.missingAccounts.length).toBeGreaterThan(0);
+    expect(octMonth?.isComplete).toBe(true);
+    expect(octMonth?.missingAccounts).toEqual([]);
     
-    // September should be complete (statement on 15th counts for Sep)
+    // September is incomplete (no September statement)
     const sepMonth = months.find(m => m.yearMonth === '2026-09');
-    expect(sepMonth?.isComplete).toBe(true);
+    expect(sepMonth?.isComplete).toBe(false);
   });
   
   it('statement closing on 16th counts for current month', () => {
@@ -65,7 +63,7 @@ describe('Closing date assignment rule', () => {
     expect(sepMonth?.isComplete).toBe(false);
   });
   
-  it('statement closing on 3rd counts for previous month', () => {
+  it('statement dated on the 3rd covers its own month (Statements page rule)', () => {
     // Nov 3 → October (3 ≤ 15)
     const now = new Date('2026-12-01T00:00:00');
     
@@ -81,13 +79,13 @@ describe('Closing date assignment rule', () => {
     
     const months = getSelectableMonths(accountSnapshots, now);
     
-    // November should be incomplete (statement on 3rd counts for Oct)
+    // November is complete: a Nov 3 statement is green under November on the Statements page
     const novMonth = months.find(m => m.yearMonth === '2026-11');
-    expect(novMonth?.isComplete).toBe(false);
+    expect(novMonth?.isComplete).toBe(true);
     
-    // October should be complete (statement on 3rd counts for Oct)
+    // October is incomplete (no October statement)
     const octMonth = months.find(m => m.yearMonth === '2026-10');
-    expect(octMonth?.isComplete).toBe(true);
+    expect(octMonth?.isComplete).toBe(false);
   });
   
   it('statement closing on 21st counts for current month', () => {
@@ -163,18 +161,19 @@ describe('Closing date assignment rule', () => {
     
     const months = getSelectableMonths(accountSnapshots, now);
     
-    // October should be complete (all three statements count for Oct)
+    // October is incomplete: Chase's only statement is dated Nov 3
     const octMonth = months.find(m => m.yearMonth === '2026-10');
-    expect(octMonth?.isComplete).toBe(true);
-    expect(octMonth?.missingAccounts).toEqual([]);
+    expect(octMonth?.isComplete).toBe(false);
+    expect(octMonth?.missingAccounts.length).toBe(1);
+    expect(octMonth?.missingAccounts[0]).toContain('Chase');
     
-    // November should be incomplete (Chase on 3rd counts for Oct, not Nov)
+    // November is incomplete: only Chase has a November statement
     const novMonth = months.find(m => m.yearMonth === '2026-11');
     expect(novMonth?.isComplete).toBe(false);
-    expect(novMonth?.missingAccounts.length).toBe(3); // All accounts missing Nov
+    expect(novMonth?.missingAccounts.length).toBe(2);
   });
   
-  it('getLatestCompleteMonth uses closing day assignment', () => {
+  it('getLatestCompleteMonth uses the Statements coverage month', () => {
     // Use September data so November is definitely in the past
     const accountSnapshots = [
       {
@@ -195,15 +194,11 @@ describe('Closing date assignment rule', () => {
     
     const result = getLatestCompleteMonth(accountSnapshots);
     
-    // Latest complete month should be August (both statements count for Aug)
-    expect(result.latestCompleteMonth).toBe('2026-08');
-    
-    // September should be the missing month (well into the past now)
-    expect(result.missingMonth).toBe('2026-09');
-    expect(result.missingAccounts.length).toBeGreaterThan(0);
+    // Checking covers August, Chase covers September: no month has both
+    expect(result.latestCompleteMonth).toBeUndefined();
   });
   
-  it('edge case: statement on 1st counts for previous month', () => {
+  it('edge case: statement (or CSV import) dated the 1st covers its own month', () => {
     // Nov 1 → October (1 ≤ 15)
     const now = new Date('2026-12-01T00:00:00');
     
@@ -219,13 +214,13 @@ describe('Closing date assignment rule', () => {
     
     const months = getSelectableMonths(accountSnapshots, now);
     
-    // November should be incomplete (statement on 1st counts for Oct)
+    // November is complete: a Nov 1 statement is green under November on the Statements page
     const novMonth = months.find(m => m.yearMonth === '2026-11');
-    expect(novMonth?.isComplete).toBe(false);
+    expect(novMonth?.isComplete).toBe(true);
     
-    // October should be complete (statement on 1st counts for Oct)
+    // October is incomplete (no October statement)
     const octMonth = months.find(m => m.yearMonth === '2026-10');
-    expect(octMonth?.isComplete).toBe(true);
+    expect(octMonth?.isComplete).toBe(false);
   });
   
   it('all accounts must have statements assigned to month for completeness', () => {
@@ -250,17 +245,15 @@ describe('Closing date assignment rule', () => {
     
     const months = getSelectableMonths(accountSnapshots, now);
     
-    // October should be incomplete (Visa on 15th counts for Sep, not Oct)
+    // October is complete: both statements are dated in October
     const octMonth = months.find(m => m.yearMonth === '2026-10');
-    expect(octMonth?.isComplete).toBe(false);
-    expect(octMonth?.missingAccounts.length).toBe(1);
-    expect(octMonth?.missingAccounts[0]).toContain('Visa');
+    expect(octMonth?.isComplete).toBe(true);
+    expect(octMonth?.missingAccounts).toEqual([]);
     
-    // September should be incomplete (checking doesn't have Sep)
+    // September is incomplete: neither account has a September statement
     const sepMonth = months.find(m => m.yearMonth === '2026-09');
     expect(sepMonth?.isComplete).toBe(false);
-    expect(sepMonth?.missingAccounts.length).toBe(1);
-    expect(sepMonth?.missingAccounts[0]).toContain('TD Checking');
+    expect(sepMonth?.missingAccounts.length).toBe(2);
   });
 
   it('REGRESSION: current month must never be complete, even with statements (Nov 2, 2026)', () => {
