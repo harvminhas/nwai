@@ -16,7 +16,7 @@ import { getFirebaseAdmin } from "@/lib/firebase-admin";
 import { resolveAccess } from "@/lib/access/resolveAccess";
 import { getFinancialProfile } from "@/lib/financialProfile";
 import { loadUserReviewContext } from "@/lib/userReviewContext";
-import { buildDailySpend, parseDailySpendRange } from "@/lib/dailySpend";
+import { buildDailySpend, parseDailySpendMonth, parseDailySpendRange } from "@/lib/dailySpend";
 import {
   applyTargetEdit,
   buildDailySpendTrackerView,
@@ -73,6 +73,7 @@ export async function PUT(req: NextRequest): Promise<NextResponse> {
     const body = (await req.json().catch(() => ({}))) as {
       targetDaily?: unknown;
       range?: unknown;
+      month?: unknown;
       trackedThemes?: unknown;
     };
     const targetDaily = Number(body.targetDaily);
@@ -85,6 +86,8 @@ export async function PUT(req: NextRequest): Promise<NextResponse> {
         ? body.range
         : new URL(req.url).searchParams.get("range"),
     );
+
+    const month = parseDailySpendMonth(typeof body.month === "string" ? body.month : null);
 
     const [snap, profile, reviews] = await Promise.all([
       trackerDoc(db, uid).get(),
@@ -104,6 +107,7 @@ export async function PUT(req: NextRequest): Promise<NextResponse> {
         fxRates: profile.fxRates || {},
         currency: profile.homeCurrency,
         range,
+        month,
       });
       const picked = Array.isArray(body.trackedThemes)
         ? trackableThemeIds(body.trackedThemes)

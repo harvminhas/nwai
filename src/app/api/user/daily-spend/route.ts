@@ -13,7 +13,8 @@ import { getFirebaseAdmin } from "@/lib/firebase-admin";
 import { resolveAccess } from "@/lib/access/resolveAccess";
 import { getFinancialProfile } from "@/lib/financialProfile";
 import { loadUserReviewContext } from "@/lib/userReviewContext";
-import { buildDailySpend, parseDailySpendRange } from "@/lib/dailySpend";
+import { buildDailySpend, parseDailySpendMonth, parseDailySpendRange } from "@/lib/dailySpend";
+import { getSelectableMonths } from "@/lib/rangeUtils";
 import { buildDailySpendTrackerView, parseTrackerRecord } from "@/lib/dailySpendTracker";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +25,9 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (!access) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   try {
-    const range = parseDailySpendRange(new URL(req.url).searchParams.get("range"));
+    const params = new URL(req.url).searchParams;
+    const range = parseDailySpendRange(params.get("range"));
+    const month = parseDailySpendMonth(params.get("month"));
     const [profile, reviews, mappingsSnap, displayNamesSnap, trackerSnap] = await Promise.all([
       getFinancialProfile(access.targetUid, db),
       loadUserReviewContext(access.targetUid, db),
@@ -58,6 +61,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       fxRates: profile.fxRates || {},
       currency: profile.homeCurrency,
       range,
+      month,
       sourceMappings,
       merchantDisplayNames,
     });
@@ -69,7 +73,19 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           currency: profile.homeCurrency,
         })
       : null;
-    return NextResponse.json({ ...result, tracker });
+    // Same list (and Incomplete/Missing notes) as the dashboard Month dropdown.
+    const accountStatusMap = new Map(
+      (profile.accountStatusRecords ?? []).map((r) => [
+        r.accountSlug,
+        { status: r.status, statusDate: r.statusDate },
+      ]),
+    );
+    const selectableMonths = getSelectableMonths(
+      profile.statementHistory,
+      undefined,
+      accountStatusMap,
+    );
+    return NextResponse.json({ ...result, tracker, selectableMonths });
   } catch (error) {
     console.error("Daily spend error:", error);
     return NextResponse.json(
