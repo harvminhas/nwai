@@ -6,11 +6,22 @@
  * and all consumers show consistent numbers.
  */
 
-import { describe, test, expect } from "vitest";
+import { afterEach, beforeEach, describe, test, expect, vi } from "vitest";
 import { buildIncomeSummary } from "../incomeSummary";
 import type { IncomeTxnRecord, AccountSnapshot } from "../extractTransactions";
 
+// The fixture assumes today is Nov 1, 2026 (November is the current month).
+// Pin the clock so the test gives the same result in every month.
+const PINNED_TODAY = new Date(2026, 10, 1, 12, 0, 0);
+
 describe("Income consistency: dashboard == drawer == page", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PINNED_TODAY);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   test("typical monthly income matches across all views", () => {
     // Sample fixture data - use Aug/Sep/Oct instead of Jul/Aug/Sep to stay within 60-day window
     const incomeTxns: IncomeTxnRecord[] = [

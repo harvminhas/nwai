@@ -3,9 +3,21 @@
  * Now based on actual coverage dates, not month labels.
  */
 
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLatestCompleteMonth } from "../lib/rangeUtils";
 
+// These fixtures assume today is in November 2026 (e.g. "Today is Nov 1, 2026").
+// Pin the clock so the tests give the same result in every month.
+const PINNED_TODAY = new Date(2026, 10, 1, 12, 0, 0);
+
 describe("Missing statements detection (coverage-based)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PINNED_TODAY);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   it("should use coverage dates: CIBC card closing Sept 24, checking through Oct 31", () => {
     // Realistic scenario:
     // - CIBC credit card last statement period ended Sept 24 (within 7-day grace of Sept 30)
