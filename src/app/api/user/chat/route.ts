@@ -16,28 +16,16 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
-import type { Part } from "@google/generative-ai";
 import { getFirebaseAdmin } from "@/lib/firebase-admin";
 import { getFinancialProfile } from "@/lib/financialProfile";
 import { loadUserReviewContext } from "@/lib/userReviewContext";
 import { resolvePlan } from "@/app/api/user/plan/route";
 import { resolveAccess } from "@/lib/access/resolveAccess";
-import { CHAT_TOOLS } from "@/lib/chat/tools";
-import { executeTool } from "@/lib/chat/executor";
-import type { ToolParams } from "@/lib/chat/executor";
-import { buildChatContext } from "@/lib/chat/context";
+import { queryLLMWithTools, describeLLMError, LLM_UNAVAILABLE_MESSAGE } from "@/lib/chat/llmQuery";
+import type { ChatMessage } from "@/lib/chat/llmQuery";
 import { cleanAIAnswer } from "@/lib/chat/answerPostProcessor";
 import { checkAIUsageLimit, incrementAIUsage, getLimitReachedMessage } from "@/lib/aiUsageLimit";
 import { loadMerchantRenameContext } from "@/app/api/user/merchantRenameContext";
-
-interface ChatMessage {
-  role: "user" | "assistant";
-  content: string;
-}
-
-/** Max tool-call rounds per request (prevents runaway loops). */
-const MAX_TOOL_ROUNDS = 4;
 
 const STREAM_HEADERS = {
   "Content-Type": "text/plain; charset=utf-8",
@@ -109,82 +97,21 @@ export async function POST(req: NextRequest) {
   const reviewContext = await loadUserReviewContext(targetUid, db);
   console.log(`[chat] reviews loaded — income=${reviewContext.incomeDepositReviews.size} debt=${reviewContext.debtPaymentReviews.length} savings=${reviewContext.savingsConfirmedItems.size}`);
 
-  // ── 6. Build compact system context ───────────────────────────────────────
-  const systemContext = buildChatContext(profile, reviewContext);
-
-  // ── 7. Set up Gemini model with tools ─────────────────────────────────────
-  const genAI = new GoogleGenerativeAI(apiKey);
-  const model = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash",
-    systemInstruction: systemContext,
-    tools: CHAT_TOOLS,
-  });
-
-  // Convert history to Gemini format (max last 20 turns).
-  // Gemini requires history to start with a 'user' turn — drop any leading model messages.
-  const rawHistory = history.slice(-20).map((m) => ({
-    role:  m.role === "assistant" ? "model" : "user",
-    parts: [{ text: m.content }],
-  }));
-  const firstUserIdx  = rawHistory.findIndex((m) => m.role === "user");
-  const geminiHistory = firstUserIdx > 0 ? rawHistory.slice(firstUserIdx) : rawHistory;
-
-  const chat = model.startChat({ history: geminiHistory });
-
-  // ── 8. Tool call loop (non-streaming) ─────────────────────────────────────
-  // We use non-streaming for rounds that may produce tool calls, then switch
-  // to streaming for the final text response.
-
-  let pendingParts: string | Part[] = message;
-  let finalText: string | null      = null;
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const result   = await chat.sendMessage(pendingParts);
-    const response = result.response;
-
-    // Check for function calls in this round
-    const functionCalls = response.functionCalls();
-
-    if (!functionCalls || functionCalls.length === 0) {
-      // No tools requested — this IS the final answer
-      finalText = response.text();
-      break;
-    }
-
-    // Execute all tool calls (in-memory, parallel)
-    console.log(`[chat] round=${round + 1} tools=${functionCalls.map((f) => `${f.name}(${JSON.stringify(f.args)})`).join(", ")}`);
-    const functionResponseParts: Part[] = await Promise.all(
-      functionCalls.map(async (fc) => {
-        const toolResult = executeTool(fc.name, fc.args as ToolParams, profile, reviewContext, renameCtx);
+  // ── 6-9. Ask Gemini with tool calling (shared with the dashboard Ask box) ──
+  // One tool loop in queryLLMWithTools: the model picks tools, we run them
+  // in memory (same rename context as the app), and it writes the answer.
+  let finalText: string;
+  try {
+    finalText = await queryLLMWithTools(apiKey, message, profile, reviewContext, history, {
+      renameCtx,
+      onToolResult: (name, args, toolResult) => {
         const rows = toolResult.data?.rows;
-        console.log(`[chat] tool=${fc.name} rows=${Array.isArray(rows) ? rows.length : "n/a"}`);
-        if (Array.isArray(rows)) {
-          rows.forEach((r: Record<string, unknown>, i: number) =>
-            console.log(`[chat]   row[${i}] ${r.date} | ${r.merchant} | ${r.amount} | cat=${r.category}`),
-          );
-        }
-        return {
-          functionResponse: {
-            name:     fc.name,
-            response: toolResult.ok
-              ? toolResult.data
-              : { error: toolResult.error ?? "Tool execution failed" },
-          },
-        } as Part;
-      }),
-    );
-
-    pendingParts = functionResponseParts;
-
-    // If this was the last allowed round, force a text response on the next iteration.
-    // The loop will call sendMessage once more with the function responses,
-    // and since we've hit MAX_TOOL_ROUNDS the model must answer in text.
-  }
-
-  // ── 9. If we used all rounds without a final text answer, do one last call ─
-  if (finalText === null) {
-    const lastResult = await chat.sendMessage(pendingParts);
-    finalText        = lastResult.response.text();
+        console.log(`[chat] tool=${name}(${JSON.stringify(args)}) ok=${toolResult.ok} rows=${Array.isArray(rows) ? rows.length : "n/a"}`);
+      },
+    });
+  } catch (err) {
+    console.error("[chat] LLM error:", describeLLMError(err));
+    return NextResponse.json({ error: LLM_UNAVAILABLE_MESSAGE }, { status: 502 });
   }
 
   // ── 10. Stream the final answer back ──────────────────────────────────────
@@ -197,7 +124,7 @@ export async function POST(req: NextRequest) {
   await incrementAIUsage(actorUid, db);
   
   const encoder    = new TextEncoder();
-  const textToSend = cleanAIAnswer(finalText ?? "");
+  const textToSend = cleanAIAnswer(finalText);
 
   const stream = new ReadableStream({
     start(controller) {

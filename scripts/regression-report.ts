@@ -4949,6 +4949,100 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
 
   console.log();
 
+  // ── Check 15: AI questions are answered through tool calling ───────────────
+  // The dashboard Ask box and the Chat page must both go through the one shared
+  // function-calling layer (queryLLMWithTools), and that layer must talk to Gemini
+  // in a way the API accepts. Static part: no SDK chat session (it labels function
+  // results with a role the API now rejects). Live part (only when GEMINI_API_KEY
+  // is set; the key is never printed): a general question about spending in a month
+  // and a merchant lookup must each reach a tool and come back with an answer.
+  console.log("\nCheck 15: AI Ask / Chat answer general questions through tool calling");
+  let aiToolCallErrors = 0;
+  try {
+    const fsp = await import("fs/promises");
+    const read15 = (rel: string) => fsp.readFile(path.join(process.cwd(), rel), "utf-8");
+    const shared = await read15("src/lib/chat/llmQuery.ts");
+    const askRoute = await read15("src/app/api/user/ai-ask/route.ts");
+    const chatRoute = await read15("src/app/api/user/chat/route.ts");
+
+    const staticChecks: Array<[string, boolean]> = [
+      ["shared layer does not use the SDK chat session (startChat)", !/\.startChat\(/.test(shared)],
+      ["shared layer never labels a turn with the function role", !/role:\s*["']function["']/.test(shared)],
+      ["ai-ask route uses queryLLMWithTools", /queryLLMWithTools\(/.test(askRoute)],
+      ["chat route uses queryLLMWithTools", /queryLLMWithTools\(/.test(chatRoute)],
+      ["chat route has no private Gemini loop", !/GoogleGenerativeAI|startChat/.test(chatRoute)],
+      ["ai-ask reports a failed AI call (not a 200 answer)", /status:\s*502/.test(askRoute) && /describeLLMError/.test(askRoute)],
+    ];
+    for (const [label, ok] of staticChecks) {
+      console.log(`  ${ok ? "✓" : "❌ FAIL:"} ${label}`);
+      if (!ok) {
+        aiToolCallErrors++;
+        errors.push(`AI tool calling: ${label}`);
+      }
+    }
+
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!geminiKey) {
+      console.log("  – live Gemini check skipped (GEMINI_API_KEY not set)");
+    } else {
+      const { queryLLMWithTools, describeLLMError } = await import("../src/lib/chat/llmQuery");
+      // Questions are built from this user's own data: no fixed merchant or month.
+      const counts = new Map<string, number>();
+      for (const t of profile.expenseTxns) counts.set(t.merchant, (counts.get(t.merchant) ?? 0) + 1);
+      const topMerchant = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      const month15 = profile.latestTxMonth;
+      const questions: string[] = [];
+      if (month15) {
+        const [yy, mm] = month15.split("-").map(Number);
+        const monthName = new Date(yy, mm - 1, 1).toLocaleString("en-US", { month: "long" });
+        questions.push(`How much did we spend in ${monthName} ${yy}?`);
+      }
+      if (topMerchant) questions.push(`When did we last spend at ${topMerchant}?`);
+      for (const q of questions) {
+        const toolsUsed: string[] = [];
+        let attempt = 0;
+        let outcome: "ok" | "fail" | "transient" = "fail";
+        let detail = "";
+        while (attempt < 2) {
+          attempt++;
+          try {
+            const answer = await queryLLMWithTools(geminiKey, q, profile, reviewContext, [], {
+              onToolResult: (name) => toolsUsed.push(name),
+            });
+            if (toolsUsed.length === 0) detail = "answered without calling any tool";
+            else if (!answer.trim()) detail = "tool(s) ran but the answer was empty";
+            else outcome = "ok";
+            break;
+          } catch (err) {
+            detail = describeLLMError(err);
+            const status = (err as { status?: number })?.status;
+            if (status === 429 || (status !== undefined && status >= 500)) {
+              outcome = "transient";
+              continue; // retry once
+            }
+            break;
+          }
+        }
+        if (outcome === "ok") {
+          console.log(`  ✓ "${q}" → tools: ${[...new Set(toolsUsed)].join(", ")}`);
+        } else if (outcome === "transient") {
+          console.log(`  – "${q}" skipped: Gemini temporarily unavailable (${detail})`);
+        } else {
+          console.log(`  ❌ FAIL: "${q}" → ${detail}`);
+          aiToolCallErrors++;
+          errors.push(`AI tool calling: live question failed: ${detail}`);
+        }
+      }
+    }
+    if (aiToolCallErrors === 0) console.log("  ✓ AI tool-calling path OK");
+  } catch (err) {
+    console.log(`  ❌ FAIL: Error checking AI tool calling: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push("AI tool calling: check failed");
+    aiToolCallErrors++;
+  }
+
+  console.log();
+
   // Final summary - check ALL error conditions
   const totalFailures = 
     (allErrors ? errors.length : 0) +
@@ -4964,6 +5058,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     aiFormatErrors +
     privacyErrors +
     dailySpendMonthErrors +
+    aiToolCallErrors +
     planAlignmentErrors +
     debtPayoffErrors +
     coverageErrors;
@@ -4990,6 +5085,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     if (planAlignmentErrors > 0) console.log(`Plan alignment check failures: ${planAlignmentErrors}`);
     if (debtPayoffErrors > 0) console.log(`Debt payoff check failures: ${debtPayoffErrors}`);
     if (coverageErrors > 0) console.log(`Coverage consistency failures: ${coverageErrors}`);
+    if (aiToolCallErrors > 0) console.log(`AI tool-calling check failures: ${aiToolCallErrors}`);
     
     console.log();
     process.exit(1);
