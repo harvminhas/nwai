@@ -3,7 +3,9 @@ import { getFirebaseAdmin } from "@/lib/firebase-admin";
 import { getFinancialProfile } from "@/lib/financialProfile";
 import { loadUserReviewContext } from "@/lib/userReviewContext";
 import { answerQuestion, getSuggestedQuestions } from "@/lib/questionTemplates";
-import { queryLLMWithTools } from "@/lib/chat/llmQuery";
+import { queryLLMWithTools, describeLLMError, LLM_UNAVAILABLE_MESSAGE } from "@/lib/chat/llmQuery";
+import { resolveAccess } from "@/lib/access/resolveAccess";
+import { loadMerchantRenameContext } from "@/app/api/user/merchantRenameContext";
 import { cleanAIAnswer } from "@/lib/chat/answerPostProcessor";
 import { checkAIUsageLimit, incrementAIUsage, getLimitReachedMessage } from "@/lib/aiUsageLimit";
 import { resolvePlan } from "../plan/route";
@@ -18,6 +20,7 @@ export const dynamic = "force-dynamic";
  *   1. Try template-based response first (fast path)
  *   2. If no template matches, fall through to LLM with tool calling
  *   3. Never return "not enough information" - tools can answer most questions
+ *   4. If the model call fails: log the reason, answer HTTP 502 (llmError: true)
  *
  * Body: { question: string }
  * Returns: { answer: string, suggestedFollowUps?: string[] }
@@ -39,7 +42,10 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: "Question is required" }, { status: 400 });
     }
 
-    const profile = await getFinancialProfile(decoded.uid, db);
+    // Same profile selection as the Chat page (own data, or a partner's shared data).
+    const access = await resolveAccess(req, db);
+    const targetUid = access?.targetUid ?? decoded.uid;
+    const profile = await getFinancialProfile(targetUid, db);
     
     // Get user's plan
     const userDoc = await db.collection("users").doc(decoded.uid).get();
@@ -80,8 +86,16 @@ export async function POST(req: NextRequest) {
     }
 
     try {
-      const reviewContext = await loadUserReviewContext(decoded.uid, db);
-      const llmAnswer = await queryLLMWithTools(apiKey, question, profile, reviewContext);
+      const [reviewContext, renameCtx] = await Promise.all([
+        loadUserReviewContext(targetUid, db),
+        loadMerchantRenameContext(targetUid, db),
+      ]);
+      const llmAnswer = await queryLLMWithTools(apiKey, question, profile, reviewContext, [], {
+        renameCtx,
+        onToolResult: (name, args, toolResult) => {
+          console.log(`[ai-ask] tool=${name}(${JSON.stringify(args)}) ok=${toolResult.ok}`);
+        },
+      });
 
       // Increment usage counter after successful LLM response
       const newCount = await incrementAIUsage(decoded.uid, db);
@@ -94,16 +108,21 @@ export async function POST(req: NextRequest) {
         remaining: plan === "free" ? remaining : -1,
         limit: plan === "free" ? usageCheck.limit : -1,
       });
-    } catch (llmError: any) {
-      // Handle LLM-specific errors gracefully
-      const status = llmError?.status || llmError?.response?.status;
-      console.error(`[ai-ask] LLM error (status=${status}):`, llmError.message || llmError);
-      
-      // Return user-friendly error instead of canned "not enough information"
-      return Response.json({
-        answer: "The AI assistant is unavailable right now. Please try again later, or ask in the Chat page for more detailed help.",
-        suggestedFollowUps: getSuggestedQuestions().slice(0, 3),
-      });
+    } catch (llmError: unknown) {
+      // The model call failed (bad key, quota, API rejecting the request, ...).
+      // Log the real reason, and tell the client it failed (HTTP 502 + a flag)
+      // instead of answering 200 as if this were a normal answer. The usage
+      // counter is not incremented. The client still shows `answer`.
+      console.error(`[ai-ask] LLM error: ${describeLLMError(llmError)}`);
+      return Response.json(
+        {
+          answer: LLM_UNAVAILABLE_MESSAGE,
+          error: "llm_unavailable",
+          llmError: true,
+          suggestedFollowUps: getSuggestedQuestions().slice(0, 3),
+        },
+        { status: 502 },
+      );
     }
   } catch (error) {
     console.error("AI ask error:", error);
