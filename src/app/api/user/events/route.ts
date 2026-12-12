@@ -18,6 +18,7 @@ import type {
 } from "@/lib/events/types";
 import { txFingerprint } from "@/lib/txFingerprint";
 import { randomUUID } from "crypto";
+import { signedSpendAmount, isRefundTxn } from "@/lib/refunds";
 
 /** Ledger rows merged with statement tags for project list cards */
 const LEDGER_FETCH_FOR_MERGE = 25;
@@ -110,7 +111,7 @@ export async function GET(req: NextRequest) {
     const txByFingerprint = new Map<string, { amount: number; date: string; merchant: string }>();
     for (const tx of profile.expenseTxns) {
       const fp = txFingerprint(tx.accountSlug, tx.date, tx.amount, tx.merchant);
-      txByFingerprint.set(fp, { amount: Math.abs(tx.amount), date: tx.date, merchant: tx.merchant });
+      txByFingerprint.set(fp, { amount: signedSpendAmount(tx), date: tx.date, merchant: tx.merchant });
     }
 
     /** Statement-tagged payments per service event (for merged activity feed on list cards) */

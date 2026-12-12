@@ -348,7 +348,7 @@ export default function MerchantDetailPage() {
   const monthlyAvg   = activeMonths > 0 ? merchant.total / activeMonths : 0;
 
   // Typical trip range (P25 – P75)
-  const allAmounts = merchant.transactions.map((t) => Math.abs(t.amount)).sort((a, b) => a - b);
+  const allAmounts = merchant.transactions.filter((t) => t.amount > 0).map((t) => t.amount).sort((a, b) => a - b);
   const tripLow  = allAmounts[Math.floor(allAmounts.length * 0.25)] ?? 0;
   const tripHigh = allAmounts[Math.floor(allAmounts.length * 0.75)] ?? 0;
   const showRange = tripHigh > tripLow * 1.1 && tripLow > 0;
@@ -467,7 +467,7 @@ export default function MerchantDetailPage() {
   const thisYear = new Date().getFullYear();
   const lastYearTotal = merchant.transactions
     .filter((t) => t.date?.startsWith(String(thisYear - 1)))
-    .reduce((s, t) => s + Math.abs(t.amount), 0);
+    .reduce((s, t) => s + t.amount, 0);
   const annualPace = monthlyAvg * 12;
   const annualDiff = lastYearTotal > 50 ? annualPace - lastYearTotal : null;
   const annualRounded = Math.round(annualPace / 50) * 50;
@@ -488,7 +488,8 @@ export default function MerchantDetailPage() {
   ].map((b) => ({
     ...b,
     count: merchant.transactions.filter((t) => {
-      const amt = Math.abs(t.amount);
+      if (t.amount <= 0) return false; // refunds are not trips
+      const amt = t.amount;
       return amt >= b.min && amt < b.max;
     }).length,
   })).filter((b) => b.count > 0);
@@ -1094,7 +1095,7 @@ export default function MerchantDetailPage() {
                     </div>
                   </div>
                   <p className="ml-4 shrink-0 text-sm font-semibold text-gray-800 tabular-nums">
-                    −{fmtDec(Math.abs(txn.amount), txn.currency ?? homeCurrency)}
+                    {txn.amount < 0 && <span className="mr-1 text-xs font-medium text-emerald-600">Refund</span>}{txn.amount < 0 ? "+" : "−"}{fmtDec(Math.abs(txn.amount), txn.currency ?? homeCurrency)}
                   </p>
                 </div>
               );

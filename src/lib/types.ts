@@ -178,7 +178,10 @@ export interface ExpenseTransaction {
    * Present on API display payloads; omitted in parser output / fingerprints.
    */
   rawMerchant?: string;
+  /** Positive for a charge; negative for a merchant refund / reversal (see lib/refunds). */
   amount: number;
+  /** True on a merchant refund / reversal (amount is then negative). Absent on charges and on older statements. */
+  isRefund?: boolean;
   category: string;
   date?: string; // ISO date YYYY-MM-DD
   /** Sub-type for Debt → Installment Servicing / Card Servicing — detected by AI from merchant name */

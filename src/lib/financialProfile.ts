@@ -605,7 +605,7 @@ export async function buildAndCacheFinancialProfile(
       rescuedFromExpenses.push({
         date: t.date,
         txMonth: t.txMonth,
-        amount: t.amount,
+        amount: Math.abs(t.amount),
         source: t.merchant,
         description: t.merchant,
         accountSlug: t.accountSlug,

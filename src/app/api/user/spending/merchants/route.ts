@@ -14,6 +14,7 @@ import {
 } from "@/lib/merchantAliases";
 import type { ParsedStatementData, ExpenseTransaction } from "@/lib/types";
 import { statementAccountDisplayName } from "@/lib/accountListLabel";
+import { signedSpendAmount } from "@/lib/refunds";
 
 export interface MerchantSummary {
   slug: string;
@@ -234,7 +235,7 @@ export async function GET(request: NextRequest) {
           // Lightweight aggregation only — totals, no transaction list
           const txYm = effectiveTxn.date ? effectiveTxn.date.slice(0, 7) : stmtYm;
           if (monthFilter && txYm !== monthFilter) continue;
-          const amt = Math.abs(effectiveTxn.amount);
+          const amt = signedSpendAmount(effectiveTxn);
           let entry = map.get(slug);
           if (!entry) {
             entry = { names: {}, category: effectiveTxn.category ?? "other", currency: stmtCurrency, total: 0, count: 0, dates: [], monthly: new Map(), transactions: [] };
@@ -254,7 +255,7 @@ export async function GET(request: NextRequest) {
         const txYm = effectiveTxn.date ? effectiveTxn.date.slice(0, 7) : stmtYm;
         if (monthFilter && txYm !== monthFilter) continue;
 
-        const amt = Math.abs(effectiveTxn.amount);
+        const amt = signedSpendAmount(effectiveTxn);
 
         let entry = map.get(slug);
         if (!entry) {
@@ -301,7 +302,7 @@ export async function GET(request: NextRequest) {
       const categoryTotals = new Map<string, number>();
       for (const t of transactions) {
         const cat = t.category || "Other";
-        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + Math.abs(t.amount));
+        categoryTotals.set(cat, (categoryTotals.get(cat) ?? 0) + signedSpendAmount(t));
       }
       const categories = [...categoryTotals.entries()]
         .sort((a, b) => b[1] - a[1])

@@ -11,6 +11,7 @@ import { getFinancialProfile } from "@/lib/financialProfile";
 import type { UserEvent, TxTag, TaggedTransaction, VisitLog, ProjectLedgerEntry } from "@/lib/events/types";
 import { txFingerprint } from "@/lib/txFingerprint";
 import { FieldValue } from "firebase-admin/firestore";
+import { signedSpendAmount, isRefundTxn } from "@/lib/refunds";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -55,7 +56,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
         fingerprint: fp,
         date: tx.date,
         description: tx.merchant,
-        amount: Math.abs(tx.amount),
+        amount: signedSpendAmount(tx),
         category: tx.category ?? "Other",
         accountLabel: tx.accountLabel ?? "",
         eventIds: tag.eventIds,

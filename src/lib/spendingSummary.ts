@@ -18,6 +18,7 @@ import { getCurrentMonth, getLastCompleteMonth, isMonthInProgress, listMonthsWit
 import { computeMonthlyBuckets } from "./monthlyBucketComputation";
 import { computeScheduledDebtPayments } from "./debtPayments";
 import { displayNameFromProfileAccount } from "./accountListLabel";
+import { signedSpendAmount } from "./refunds";
 
 export interface SpendingTransaction {
   date: string;
@@ -319,7 +320,7 @@ export function buildSpendingSummary(
         }
         
         const m = merchantMap.get(canonicalSlug)!;
-        m.total += Math.abs(t.amount);
+        m.total += signedSpendAmount(t);
         m.count++;
         m.transactions.push({
           date: t.date,
@@ -327,7 +328,7 @@ export function buildSpendingSummary(
           rawMerchant: t.merchant,
           merchantSlug: canonicalSlug,
           category: t.category,
-          amount: Math.abs(t.amount),
+          amount: signedSpendAmount(t),
           accountLabel: displayNameFromProfileAccount(
             t.accountSlug,
             { accountSnapshots },

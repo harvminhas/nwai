@@ -34,6 +34,7 @@ import type { ExpenseTxnRecord } from "./extractTransactions";
 import { isTransferInterestOrCardServicing } from "./spendingMetrics";
 import { getParentCategory } from "./categoryTaxonomy";
 import { toHome } from "./currencyUtils";
+import { signedSpendAmount } from "./refunds";
 
 /**
  * User confirmation for whether a transaction counts as savings.
@@ -307,7 +308,7 @@ export function computeAssetGains(
       !isTransferInterestOrCardServicing(t.category) &&
       getParentCategory(t.category) === "Investments & Savings"
     )
-    .reduce((sum, t) => sum + Math.abs(t.amount), 0);
+    .reduce((sum, t) => sum + signedSpendAmount(t), 0);
 
   // Market gains = balance increase minus contributions
   const marketGains = Math.max(0, investmentBalanceChange - contributions);

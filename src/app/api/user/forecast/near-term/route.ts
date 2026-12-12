@@ -33,6 +33,7 @@ import {
   type NearTermBucketDiscretionaryDTO,
   type NearTermLineForOverlap,
 } from "@/lib/forecastNearTermDiscretionary";
+import { signedSpendAmount, isRefundTxn } from "@/lib/refunds";
 
 const HORIZON_DAYS = 90;
 /** Calendar days in bucket 0 (days 0–30 inclusive). */
@@ -269,7 +270,7 @@ export async function GET(req: NextRequest) {
     const txByFingerprint = new Map<string, { amount: number; date: string; merchant: string }>();
     for (const tx of expenseTxns) {
       const fp = txFingerprint(tx.accountSlug, tx.date, tx.amount, tx.merchant);
-      txByFingerprint.set(fp, { amount: Math.abs(tx.amount), date: tx.date, merchant: tx.merchant });
+      txByFingerprint.set(fp, { amount: signedSpendAmount(tx), date: tx.date, merchant: tx.merchant });
     }
 
     const eventsById = new Map(eventsSnap.docs.map((d) => [d.id, { id: d.id, ...d.data() } as UserEvent]));

@@ -18,6 +18,7 @@ import type { ExternalAccountLabel, FlaggedTransfer } from "./externalAccounts";
 import { computeMonthlySavings } from "./savingsCalculations";
 import { buildSpendingSummary } from "./spendingSummary";
 import { buildIncomeSummary } from "./incomeSummary";
+import { signedSpendAmount } from "./refunds";
 
 export interface GapComponent {
   name: string;
@@ -199,7 +200,7 @@ export function computeGapReconciliation(
       .map(t => ({
         date: t.date || '',
         merchant: t.merchant || '',
-        amount: Math.abs(t.amount),
+        amount: signedSpendAmount(t),
         category: t.category || 'uncategorized',
       }))
       .sort((a, b) => b.amount - a.amount)
@@ -228,10 +229,10 @@ export function computeGapReconciliation(
           transfersToUntracked.push({
             date: txn.date || '',
             merchant,
-            amount: Math.abs(txn.amount),
+            amount: signedSpendAmount(txn),
             destination: last4,
           });
-          monthTransfersToUntrackedTotal += Math.abs(txn.amount);
+          monthTransfersToUntrackedTotal += signedSpendAmount(txn);
         }
       }
     }
@@ -271,7 +272,7 @@ export function computeGapReconciliation(
         const cat = (t.category || "").toLowerCase();
         return cat === "fees" || cat.includes("interest");
       })
-      .reduce((sum, t) => sum + Math.abs(t.amount), 0);
+      .reduce((sum, t) => sum + signedSpendAmount(t), 0);
     
     perMonthData.push({
       month,
@@ -447,7 +448,7 @@ export function computeGapReconciliation(
     const cat = (t.category || "").toLowerCase();
     return cat === "investments & savings" && rangeMonths.includes(t.txMonth);
   });
-  const investmentContributionsTotal = investmentContributionsTxns.reduce((sum, t) => sum + Math.abs(t.amount), 0);
+  const investmentContributionsTotal = investmentContributionsTxns.reduce((sum, t) => sum + signedSpendAmount(t), 0);
   const investmentContributionsMonthly = investmentContributionsTotal / numMonths;
   
   // contributionsToOutside from Net Savings should match transaction-based contributions
@@ -472,7 +473,7 @@ export function computeGapReconciliation(
     const monthInvGains = data.contributionsToOutside - 
       (profile.expenseTxns
         .filter(t => t.txMonth === data.month && (t.category || "").toLowerCase() === "investments & savings")
-        .reduce((sum, t) => sum + Math.abs(t.amount), 0));
+        .reduce((sum, t) => sum + signedSpendAmount(t), 0));
     
     console.log(
       data.month.padEnd(12) +

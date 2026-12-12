@@ -21,7 +21,8 @@ import { computeMoneyCoachBreakdown } from "../src/lib/moneyCoach";
 import { computeGapReconciliation } from "../src/lib/gapReconciliation";
 import { computeBucketBreakdown } from "../src/lib/bucketBreakdown";
 import { computeAverageSavings, computeMonthlySavings, computeWindowSavings } from "../src/lib/savingsCalculations";
-import { averageCashFlow, cashFlowInputFromProfile } from "../src/lib/monthlyCashFlow";
+import { averageCashFlow, cashFlowInputFromProfile, getMonthlyCashFlow } from "../src/lib/monthlyCashFlow";
+import { isRefundTxn } from "../src/lib/refunds";
 import { buildIncomeSummary, makeIncomeTxnId } from "../src/lib/incomeSummary";
 import { buildSpendingSummary } from "../src/lib/spendingSummary";
 import { buildSubscriptionSummary } from "../src/lib/subscriptionEngine";
@@ -5043,6 +5044,90 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
 
   console.log();
 
+  // ── Check 16: Credit card refunds net out everywhere ────────────────────────
+  // A merchant refund is a negative expense (isRefund: true): charges minus
+  // refunds. For every month in the dropdown, inject (in memory only — nothing is
+  // written) a 1,072.11 charge plus an equal refund and confirm every view that
+  // totals spending is unchanged: computeMonthSpending, the spending summary's
+  // month total, Cash Flow money out, and Daily spend. Also confirm the real
+  // stored rows' category lines add up to each month's total, and report how many
+  // real refund rows exist (0 until statements are re-uploaded after this fix).
+  console.log("\nCheck 16: Credit card refunds net to zero in every spending view");
+  let refundNettingErrors = 0;
+  try {
+    const home16 = profile.homeCurrency || "CAD";
+    const fx16 = profile.fxRates || {};
+    const statusMap16 = new Map(
+      (profile.accountStatusRecords ?? []).map((r) => [r.accountSlug, { status: r.status, statusDate: r.statusDate }]),
+    );
+    const months16 = getSelectableMonths(profile.statementHistory, undefined, statusMap16).map((m) => m.yearMonth);
+    const realRefunds = profile.expenseTxns.filter((t) => isRefundTxn(t));
+    console.log(`    Real refund rows stored: ${realRefunds.length} (statements saved before this change have none)`);
+    const cardSlug = profile.expenseTxns[0]?.accountSlug ?? "refund-test";
+    const cardLabel = profile.expenseTxns[0]?.accountLabel ?? "Refund test";
+    const cardCur = profile.expenseTxns[0]?.currency ?? home16;
+    for (const ym of months16) {
+      const base = (d: string, amt: number, refund: boolean) =>
+        ({
+          date: d,
+          txMonth: ym,
+          merchant: refund ? "Refund Test Merchant" : "REFUND TEST MERCHANT",
+          amount: amt,
+          category: "Travel",
+          accountSlug: cardSlug,
+          accountLabel: cardLabel,
+          currency: cardCur,
+          ...(refund ? { isRefund: true } : {}),
+        }) as (typeof profile.expenseTxns)[number];
+      // Both rows in the same currency (the home currency) so FX can't hide a mismatch.
+      const pair = [
+        { ...base(`${ym}-26`, 1072.11, false), currency: home16 },
+        { ...base(`${ym}-27`, -1072.11, true), currency: home16 },
+      ];
+      const withPair = [...profile.expenseTxns, ...pair];
+      const opts = { homeCurrency: home16, fxRates: fx16 };
+      const a = computeMonthSpending(ym, profile.expenseTxns, opts);
+      const b = computeMonthSpending(ym, withPair, opts);
+      const linesSum = a.lines.reduce((sum, l) => sum + l.amount, 0);
+      const sumA = buildSpendingSummary(profile.expenseTxns, profile.accountSnapshots, profile.debtPaymentHistory ?? [], [], fx16, home16, [ym]);
+      const sumB = buildSpendingSummary(withPair, profile.accountSnapshots, profile.debtPaymentHistory ?? [], [], fx16, home16, [ym]);
+      const histA = sumA.monthlyHistory.find((m) => m.yearMonth === ym)?.total ?? 0;
+      const histB = sumB.monthlyHistory.find((m) => m.yearMonth === ym)?.total ?? 0;
+      const cfA = getMonthlyCashFlow(cashFlowInputFromProfile(profile), ym);
+      const cfB = getMonthlyCashFlow(cashFlowInputFromProfile({ ...profile, expenseTxns: withPair }), ym);
+      const dailyArgs = { accountSnapshots: profile.accountSnapshots, debtPaymentHistory: profile.debtPaymentHistory, userReviews: [], fxRates: fx16, currency: home16, range: "3m" as const, month: ym };
+      const dA = buildDailySpend({ ...dailyArgs, expenseTxns: profile.expenseTxns });
+      const dB = buildDailySpend({ ...dailyArgs, expenseTxns: withPair });
+      const checks: Array<[string, number, number]> = [
+        ["month spending", a.total, b.total],
+        ["spending summary month", histA, histB],
+        ["cash flow money out", cfA.moneyOut, cfB.moneyOut],
+        ["daily spend", dA.everydayDailyRate, dB.everydayDailyRate],
+      ];
+      const bad = checks.filter(([, x, y]) => Math.abs(x - y) > 0.01);
+      const linesOk = Math.abs(linesSum - a.total) < 0.01;
+      console.log(
+        `    ${ym}: spending ${a.total.toFixed(2)} (+charge/refund pair → ${b.total.toFixed(2)}) | lines sum ${linesSum.toFixed(2)} ${bad.length === 0 && linesOk ? "✓" : "❌"}`,
+      );
+      for (const [label, x, y] of bad) {
+        refundNettingErrors++;
+        errors.push(`Refund netting ${ym}: ${label} changed ${x.toFixed(2)} → ${y.toFixed(2)} after adding a charge + equal refund`);
+      }
+      if (!linesOk) {
+        refundNettingErrors++;
+        errors.push(`Refund netting ${ym}: category lines ${linesSum.toFixed(2)} ≠ month total ${a.total.toFixed(2)}`);
+      }
+    }
+    if (refundNettingErrors === 0) console.log("  ✓ Charge + equal refund nets to zero in every spending view, every month");
+    else console.log(`  ❌ FAIL: ${refundNettingErrors} refund netting mismatch(es)`);
+  } catch (err) {
+    console.log(`  ❌ FAIL: Error checking refund netting: ${err instanceof Error ? err.message : String(err)}`);
+    errors.push("Refund netting: check failed");
+    refundNettingErrors++;
+  }
+
+  console.log();
+
   // Final summary - check ALL error conditions
   const totalFailures = 
     (allErrors ? errors.length : 0) +
@@ -5059,6 +5144,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     privacyErrors +
     dailySpendMonthErrors +
     aiToolCallErrors +
+    refundNettingErrors +
     planAlignmentErrors +
     debtPayoffErrors +
     coverageErrors;
@@ -5086,6 +5172,7 @@ async function generateReport(uid: string, saveBaseline: boolean): Promise<void>
     if (debtPayoffErrors > 0) console.log(`Debt payoff check failures: ${debtPayoffErrors}`);
     if (coverageErrors > 0) console.log(`Coverage consistency failures: ${coverageErrors}`);
     if (aiToolCallErrors > 0) console.log(`AI tool-calling check failures: ${aiToolCallErrors}`);
+    if (refundNettingErrors > 0) console.log(`Refund netting check failures: ${refundNettingErrors}`);
     
     console.log();
     process.exit(1);

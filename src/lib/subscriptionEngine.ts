@@ -26,6 +26,7 @@
  * - ≥5% change comparing consecutive charges
  */
 
+import { isRefundTxn } from "./refunds";
 import type { ExpenseTxnRecord } from "./extractTransactions";
 import { getParentCategory } from "./categoryTaxonomy";
 import { merchantSlug } from "./applyRules";
@@ -522,6 +523,8 @@ export function buildSubscriptionSummary(
   const merchantMap = new Map<string, MerchantPattern>();
   
   expenseTxns.forEach(txn => {
+    // A merchant refund is not a recurring charge.
+    if (isRefundTxn(txn)) return;
     const rawSlug = merchantSlug(txn.merchant);
     const normalizedSlug = normalizeSubscriptionMerchant(rawSlug);
     

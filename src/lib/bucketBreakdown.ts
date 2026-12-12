@@ -20,6 +20,7 @@ import {
 } from "./merchantAliases";
 import { monthsForCashFlowAverage } from "./cashFlowAverage";
 import { computeAverageBuckets } from "./monthlyBucketComputation";
+import { signedSpendAmount } from "./refunds";
 
 export interface MerchantTransaction {
   date: string;
@@ -165,7 +166,7 @@ export function computeBucketBreakdown(
   }
   
   for (const [category, txns] of categoryMap) {
-    const total = txns.reduce((sum, t) => sum + Math.abs(t.amount), 0);
+    const total = txns.reduce((sum, t) => sum + signedSpendAmount(t), 0);
     
     // Check if this category consists primarily of subscriptions
     const isSubscriptionCategory = category.toLowerCase().includes("subscriptions");
@@ -209,11 +210,11 @@ export function computeBucketBreakdown(
       
       if (existing) {
         // Merge into existing merchant
-        existing.total += Math.abs(txn.amount);
+        existing.total += signedSpendAmount(txn);
         existing.txns.push(txn);
       } else {
         merchantMap.set(slug, {
-          total: Math.abs(txn.amount),
+          total: signedSpendAmount(txn),
           displayName: resolved.name,
           txns: [txn],
         });
@@ -233,7 +234,7 @@ export function computeBucketBreakdown(
           const rawName = t.merchant || "";
           return {
             date: t.date,
-            amount: Math.abs(t.amount),
+            amount: signedSpendAmount(t),
             description: displayedMerchantName(
               rawName,
               renameCtx?.aliasResolver,

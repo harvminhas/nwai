@@ -16,6 +16,7 @@ import { getParentCategory } from "./categoryTaxonomy";
 import { mean, monthsForCashFlowAverage } from "./cashFlowAverage";
 import { toHome } from "./currencyUtils";
 import type { ScheduledDebtPayment } from "./debtPayments";
+import { withRefundSign } from "./refunds";
 
 export interface MonthlyBucketItem {
   /** Category name */
@@ -140,8 +141,8 @@ export function computeMonthlyBuckets(
   for (const txn of expenseTxns) {
     if (txn.txMonth !== yearMonth) continue;
     if (!isNonSpendingGroup(txn.category)) continue;
-    const amount = homeAmount(txn.amount, txn.currency, fxRates, homeCurrency);
-    if (amount <= 0) continue;
+    const amount = withRefundSign(homeAmount(txn.amount, txn.currency, fxRates, homeCurrency), txn);
+    if (amount === 0) continue;
     const bucket = getCategoryBucket(txn.category);
     buckets[bucket] += amount;
     const existing = excludedMap.get(txn.category);

@@ -13,6 +13,7 @@ import {
   displayedMerchantName,
   type MerchantRenameContext,
 } from "./merchantAliases";
+import { signedSpendAmount } from "./refunds";
 
 export interface CategorySpendingSummary {
   category: string;
@@ -66,7 +67,7 @@ export function aggregateSpendingByCategory(
           renameCtx?.displayNames,
         );
         const prev = entry.merchants.get(name) ?? { amount: 0, accountSlug: txn.accountSlug };
-        prev.amount += Math.abs(txn.amount);
+        prev.amount += signedSpendAmount(txn);
         entry.merchants.set(name, prev);
       }
     }
