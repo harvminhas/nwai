@@ -10,6 +10,7 @@ import type { ExpenseTxnRecord } from "./extractTransactions";
 import type { DetectedSubscription } from "./subscriptionEngine";
 import type { BillingFrequency } from "./reviewTypes";
 import { merchantSlug as merchantSlugFn } from "./applyRules";
+import { isRefundTxn } from "./refunds";
 
 export interface SynthesisInput {
   slug: string;
@@ -31,7 +32,7 @@ export function synthesizeSubscription(input: SynthesisInput): SynthesisResult {
   // Find transactions for this merchant
   const merchantTxns = expenseTxns.filter(txn => {
     const txnSlug = merchantSlugFn(txn.merchant);
-    return txnSlug === slug;
+    return txnSlug === slug && !isRefundTxn(txn); // refunds are not recurring charges
   });
   
   if (merchantTxns.length === 0) {

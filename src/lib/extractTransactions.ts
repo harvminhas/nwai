@@ -9,6 +9,7 @@
  * brief so both work from the same source of truth.
  */
 
+import { signedSpendAmount } from "./refunds";
 import type * as Firestore from "firebase-admin/firestore";
 import type { ParsedStatementData } from "./types";
 import { buildAccountSlug, getAccountSlug, normalizeAccountId } from "./accountSlug";
@@ -25,7 +26,10 @@ import { statementAccountDisplayName } from "./accountListLabel";
 export interface ExpenseTxnRecord {
   date: string;       // YYYY-MM-DD (actual transaction date)
   txMonth: string;    // YYYY-MM derived from date
+  /** Positive for a charge; negative for a merchant refund / reversal (see lib/refunds). */
   amount: number;
+  /** True on a merchant refund / reversal (amount is then negative). Absent on charges. */
+  isRefund?: boolean;
   merchant: string;
   debtType?: string;  // sub-type for Debt → Installment vs Card Servicing (AI-detected)
   /** Installment breakdown when the parser supplies it (optional). */
@@ -280,7 +284,8 @@ export async function extractAllTransactions(
         for (const txn of parsed.expenses?.transactions ?? []) {
           const date = txn.date ?? `${stmtYm}-15`;
           const txMonth = date.slice(0, 7);
-          const fp = txFingerprint(parsed.accountId ?? slug, date, txn.amount, txn.merchant ?? "");
+          // Signed amount: a refund never collides with the charge it reverses.
+          const fp = txFingerprint(parsed.accountId ?? slug, date, signedSpendAmount(txn), txn.merchant ?? "");
           // Skip if this fingerprint was already added (handles both stmt-stmt overlap
           // and the stmt-before-CSV cross-source dedup in a single check)
           if (expFingerprintsFromStmt.has(fp)) continue;
@@ -304,13 +309,15 @@ export async function extractAllTransactions(
             continue;
           }
 
-          const absAmount = Math.abs(txn.amount ?? 0);
-          if (absAmount <= 0) continue;
+          // Charges stay positive, refunds stay negative (never Math.abs a refund into a charge).
+          const signedAmount = signedSpendAmount(txn);
+          if (signedAmount === 0) continue;
 
           expenseTxns.push({
             date,
             txMonth,
-            amount: absAmount,
+            amount: signedAmount,
+            ...(signedAmount < 0 ? { isRefund: true as const } : {}),
             merchant: txn.merchant ?? "Unknown",
             category: normalizeDebtExpenseCategory({
               category: txn.category ?? "Other",

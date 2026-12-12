@@ -274,9 +274,10 @@ List every individual money-IN transaction as a separate entry. Rules:
 List every individual money-OUT transaction. Rules:
   - Every debit must appear. Zero omissions. Include repeated merchants on different dates as separate entries.
   - merchant: clean human-readable name. "AMZN MKTP CA 12345" → "Amazon". "TH #1234 BRAMPTON" → "Tim Hortons".
-  - amount: positive number. **CRITICAL FOR FOREIGN CURRENCY CHARGES:** The amount is the amount actually billed in the statement currency (e.g., CA$164), NOT the foreign original amount (e.g., USD 99). Credit card statements often show both: "OTTER.AI  CA$164.00  (USD 99.00 @ 1.6566)" — extract CA$164.00, which is the debited amount. Do NOT extract USD 99 or multiply USD 99 by the FX rate yourself. Copy the statement-currency amount exactly as printed in the transaction amount column.
+  - amount: positive number (the magnitude as printed). **CRITICAL FOR FOREIGN CURRENCY CHARGES:** The amount is the amount actually billed in the statement currency (e.g., CA$164), NOT the foreign original amount (e.g., USD 99). Credit card statements often show both: "OTTER.AI  CA$164.00  (USD 99.00 @ 1.6566)" — extract CA$164.00, which is the debited amount. Do NOT extract USD 99 or multiply USD 99 by the FX rate yourself. Copy the statement-currency amount exactly as printed in the transaction amount column.
   - date: full YYYY-MM-DD. Derive the 4-digit year from the statement period header — never guess or use today's date.
   - category: the most specific category or subtype name from Step 3 (e.g. "Gas" not "Transportation" when the merchant is clearly a gas station).
+  - isRefund: set true on a row that is a merchant refund, return or reversal giving money back for an earlier purchase (it reduces spending), and list it here with the positive magnitude instead of dropping it or treating it as income. Use the statement's context to tell it apart from a payment toward this account's own balance, which is never a transaction (see paymentsMade). Omit for ordinary charges.
   - recurring: include ONLY when confident the charge repeats on a fixed schedule. Use exactly: "weekly", "biweekly", "monthly", "quarterly", "annual". Omit entirely for one-off charges.
   - Installment Servicing only: when Step 3 applies, you may include installmentInterestAmount and installmentPrincipalAmount (numbers). Omit both when the statement does not split them.
   - For mortgage/loan/investment: return [].
@@ -507,7 +508,7 @@ STEP 5 - QUALITY CHECK
 Before returning JSON:
 - Ensure every eligible date+amount row is present in either income.transactions or expenses.transactions.
 - Ensure no eligible row is dropped.
-- All amounts must be positive numbers; direction is represented by which array the row is in.
+- Amounts are positive magnitudes; direction is represented by which array the row is in. A merchant refund or reversal goes in expenses with "isRefund": true (not income, and not a payment toward the balance).
 
 STEP 6 - OUTPUT
 Return JSON only. No markdown or explanation.
@@ -696,7 +697,7 @@ ${trimmed}
  * The AI often returns inconsistent totals/percentages — this is the
  * single source of truth before data is written to Firestore.
  */
-function normalizeData(data: ParsedStatementData): ParsedStatementData {
+export function normalizeData(data: ParsedStatementData): ParsedStatementData {
   const rawExpenseTxns = data.expenses?.transactions ?? [];
 
   // Rescue misplaced income transactions — move them to income instead of dropping them.
@@ -718,22 +719,32 @@ function normalizeData(data: ParsedStatementData): ParsedStatementData {
     ...rescuedIncomeTxns,
   ];
 
-  // Expense amounts must always be positive (money out). The AI prompt says so,
-  // but the AI occasionally returns negative amounts for credits/refunds.
-  // Drop them here — the bucket (expenses vs income) is the canonical direction signal.
+  // Charges are stored positive. A merchant refund / reversal (the model sets
+  // isRefund, or returns a negative amount on a credit card, where a
+  // negative row can only be a credit) is stored NEGATIVE with isRefund: true,
+  // so charges minus refunds nets everywhere. Any other negative amount is a
+  // sign slip and is flipped to a charge as before. Direction (expense vs
+  // income) is still decided by which bucket the row is in.
   // Also exclude any income-category transactions already moved above.
+  const isCreditCard = String(data.accountType ?? "").toLowerCase() === "credit";
   const expenseTxns = rawExpenseTxns
     .filter((t) => !isIncomeCategory(t.category ?? ""))
     .filter((t) => Math.abs(t.amount ?? 0) > 0)
-    .map((t) => ({
-      ...t,
-      amount: Math.abs(t.amount ?? 0),
-      category: normalizeDebtExpenseCategory({
-        category: t.category,
-        debtType: t.debtType,
-        merchant: t.merchant,
-      }),
-    }));
+    .map((t) => {
+      const { isRefund: modelRefund, ...rest } = t;
+      const magnitude = Math.abs(t.amount ?? 0);
+      const refund = modelRefund === true || ((t.amount ?? 0) < 0 && isCreditCard);
+      return {
+        ...rest,
+        amount: refund ? -magnitude : magnitude,
+        ...(refund ? { isRefund: true as const } : {}),
+        category: normalizeDebtExpenseCategory({
+          category: t.category,
+          debtType: t.debtType,
+          merchant: t.merchant,
+        }),
+      };
+    });
 
   // Derive totals from individual transactions — never trust AI-computed sums.
   const incomeTotal   = incomeTxns.reduce((s, t) => s + (t.amount ?? 0), 0);
@@ -800,7 +811,7 @@ function normalizeData(data: ParsedStatementData): ParsedStatementData {
   };
 }
 
-function parseJsonResponse(raw: string): ParsedStatementData {
+export function parseJsonResponse(raw: string): ParsedStatementData {
   const jsonStr = extractJson(raw);
 
   // AI returned plain text instead of JSON (e.g. "I encountered an error..." or a refusal).

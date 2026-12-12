@@ -46,7 +46,9 @@ export function toIncomeCategoryLabel(cat: string): "Salary" | "Government" | "T
  * `stmtId` (which changes with every re-upload) so overrides survive re-uploads.
  */
 export function txnKey(accountSlug: string, txn: Pick<ExpenseTransaction, "date" | "amount" | "merchant">): string {
-  return `${accountSlug}::${txn.date ?? ""}::${Math.round(Math.abs(txn.amount) * 100)}::${merchantSlug(txn.merchant)}`;
+  // A refund (negative amount) gets its own key so it never shares an override with the charge it reverses.
+  const refundSuffix = txn.amount < 0 ? "::refund" : "";
+  return `${accountSlug}::${txn.date ?? ""}::${Math.round(Math.abs(txn.amount) * 100)}::${merchantSlug(txn.merchant)}${refundSuffix}`;
 }
 
 /**
@@ -92,7 +94,7 @@ export function applyRulesAndRecalculate(
     .filter((tx) => isIncomeCategory(tx.category ?? ""))
     .map((tx) => ({
       source: tx.merchant ?? "Unknown",
-      amount: tx.amount,
+      amount: Math.abs(tx.amount),
       date: tx.date,
       category: toIncomeCategoryLabel(tx.category ?? "Other"),
       accountSlug: tx.accountSlug,

@@ -26,6 +26,7 @@ import {
 } from "@/lib/merchantAliases";
 import type { DebtPaymentReview } from "@/lib/types";
 import { displayNameFromProfileAccount } from "@/lib/accountListLabel";
+import { signedSpendAmount, withRefundSign } from "@/lib/refunds";
 
 export const dynamic = "force-dynamic";
 
@@ -526,8 +527,8 @@ export async function GET(req: NextRequest) {
             .flatMap((line) => line.transactions as typeof profile.expenseTxns),
         );
         for (const t of debtTxns) {
-          const amount = Math.abs(toHomeCurrency(t.amount, t.currency, fxOpts));
-          if (amount <= 0) continue;
+          const amount = withRefundSign(toHomeCurrency(t.amount, t.currency, fxOpts), t);
+          if (amount === 0) continue;
           const { slug, name } = resolveSpendingMerchant(t.merchant, aliasResolver, renameCtx.displayNames);
           let row = loanMap.get(slug);
           if (!row) {
@@ -672,7 +673,7 @@ export async function GET(req: NextRequest) {
         }
 
         const merchData = merchantMap.get(canonicalSlug)!;
-        const absAmount = Math.abs(txn.amount);
+        const absAmount = signedSpendAmount(txn);
         merchData.total += absAmount;
         merchData.transactions.push({
           date: txn.date,
@@ -872,17 +873,17 @@ export async function GET(req: NextRequest) {
       const merchantMonthlySeries: MonthlySeries[] = windowMonths.map(ym => {
         const monthTotal = scopedTxns
           .filter(txn => txn.txMonth === ym)
-          .reduce((sum, txn) => sum + Math.abs(txn.amount), 0);
+          .reduce((sum, txn) => sum + signedSpendAmount(txn), 0);
         return { yearMonth: ym, amount: monthTotal };
       });
 
-      const merchantTotal = scopedTxns.reduce((sum, t) => sum + Math.abs(t.amount), 0);
+      const merchantTotal = scopedTxns.reduce((sum, t) => sum + signedSpendAmount(t), 0);
       const merchantAvg = merchantTotal / completeCount;
 
       // Calculate spend in other parent categories
       const otherCategoriesTotal = allMerchantTxns
         .filter(t => getParentCategory(t.category) !== parentCategory)
-        .reduce((sum, t) => sum + Math.abs(t.amount), 0);
+        .reduce((sum, t) => sum + signedSpendAmount(t), 0);
 
       // Build category comparison series (same as category level)
       const categoryMonthlySeries: MonthlySeries[] = windowMonths.map(ym => {
@@ -901,7 +902,7 @@ export async function GET(req: NextRequest) {
       const rankedItems: RankedItem[] = scopedTxns
         .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
         .map(txn => {
-          const absAmount = Math.abs(txn.amount);
+          const absAmount = signedSpendAmount(txn);
           return {
             name: `${new Date(txn.date).toLocaleDateString("en-US", { month: "short", day: "numeric" })} • ${displayNameFromProfileAccount(txn.accountSlug ?? "", profile, txn.accountLabel)}`,
             slug: `${txn.date}-${txn.amount}`,
@@ -921,7 +922,7 @@ export async function GET(req: NextRequest) {
         date: t.date,
         merchant: merchantName,
         category: t.category,
-        amount: Math.abs(t.amount),
+        amount: signedSpendAmount(t),
       })), merchantName);
       const accounts = computeAccountsBreakdown(scopedTxns, merchantTotal, profile);
 
@@ -1002,7 +1003,7 @@ export async function GET(req: NextRequest) {
         }
 
         const entry = merchantMap.get(canonical)!;
-        const amount = Math.abs(t.amount);
+        const amount = signedSpendAmount(t);
         entry.total += amount;
         entry.txCount += 1;
         entry.categories.set(parent, (entry.categories.get(parent) ?? 0) + amount);
@@ -1079,7 +1080,7 @@ function computeCadenceStats(
     const date = new Date(txn.date);
     const dow = days[date.getDay()];
     const dom = date.getDate();
-    const absAmount = Math.abs(txn.amount);
+    const absAmount = signedSpendAmount(txn);
     dayOfWeekCounts.set(dow, (dayOfWeekCounts.get(dow) || 0) + 1);
     dayOfWeekAmounts.set(dow, (dayOfWeekAmounts.get(dow) || 0) + absAmount);
     dayOfMonthCounts.set(dom, (dayOfMonthCounts.get(dom) || 0) + 1);
@@ -1137,7 +1138,7 @@ function computeAccountsBreakdown(
   for (const txn of transactions) {
     const slug = txn.accountSlug || "unknown";
     const label = displayNameFromProfileAccount(slug, profile ?? {}, txn.accountLabel) || "Unknown Account";
-    const absAmount = Math.abs(txn.amount);
+    const absAmount = signedSpendAmount(txn);
 
     if (!accountMap.has(slug)) {
       accountMap.set(slug, { label, total: 0, count: 0 });

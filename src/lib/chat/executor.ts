@@ -8,10 +8,12 @@
  *   3. Register in `TOOL_HANDLERS` — TypeScript requires every `ToolName` have a handler
  */
 
+import { isRefundTxn, withRefundSign } from "@/lib/refunds";
 import type { FinancialProfileCache } from "@/lib/financialProfile";
 import type { UserReviewContext } from "@/lib/userReviewContext";
 import { FREQ_MONTHLY } from "@/app/api/user/cash-commitments/route";
 import { computeMonthSpending } from "@/lib/spendingMetrics";
+import { buildSpendingSummary } from "@/lib/spendingSummary";
 import { getParentCategory } from "@/lib/categoryTaxonomy";
 import { getHomeCurrency, toHome as toHomeCurrency } from "@/lib/currencyUtils";
 import type { ToolName } from "@/lib/chat/tools";
@@ -164,7 +166,8 @@ export function executeSearchTransactions(
     amount:   fmt(toHomeCurrency(t.amount, t.currency, profile)),
     category: t.category,
     account:  t.accountLabel ?? t.accountSlug,
-    type:     "expense",
+    // Refunds carry a negative amount and are labelled so the answer never lists them as charges.
+    type:     isRefundTxn(t) ? "refund" : "expense",
   }));
 
   // ── income transactions (optional) ───────────────────────────────────────
@@ -228,7 +231,12 @@ export function executeSearchTransactions(
     data: {
       total_rows: rows.length,
       merchant_summary: merchantSummary,
-      note: "List every row below individually — do not merge rows with the same merchant.",
+      note:
+        "List every row below individually — do not merge rows with the same merchant." +
+        (expSliced.some((t) => isRefundTxn(t))
+          ? " Rows with type \"refund\" have negative amounts (money a merchant gave back); " +
+            "total_amount is net spending (charges minus refunds). Present refunds as refunds, never as charges."
+          : ""),
       currency: home,
       total_amount: fmt(totalAmount),
       rows,
@@ -432,7 +440,7 @@ export function executeRollupMerchants(
         ).name;
         const homeAmt = toHomeCurrency(t.amount, t.currency, profile);
         const prev = merchantTotals.get(name) ?? { total: 0, count: 0 };
-        merchantTotals.set(name, { total: prev.total + Math.abs(homeAmt), count: prev.count + 1 });
+        merchantTotals.set(name, { total: prev.total + withRefundSign(homeAmt, t), count: prev.count + 1 });
       }
     }
   }
@@ -667,8 +675,6 @@ export function executeGetSpendingSummary(
   params: ToolParams,
   context: UserReviewContext,
 ): ToolResult {
-  const { buildSpendingSummary } = require("@/lib/spendingSummary");
-  
   const home = getHomeCurrency(profile);
   const fmt = makeFmt(home);
   
@@ -693,7 +699,7 @@ export function executeGetSpendingSummary(
   }
   
   // Use debtPaymentReviews from context (loaded from Firestore by caller)
-  const summary = buildSpendingSummary(
+  const summary: any = buildSpendingSummary(
     profile.expenseTxns,
     profile.accountSnapshots,
     profile.debtPaymentHistory ?? [],

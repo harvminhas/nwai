@@ -14,6 +14,7 @@
 import { merchantSlug as toSlug } from "@/lib/applyRules";
 import type { InsightDetector, DetectorContext, DetectedSignal, InsightEvent, SubscriptionRecord, SubscriptionFrequency } from "../types";
 import { SUB_CONFIRM_THRESHOLD } from "../types";
+import { isRefundTxn } from "@/lib/refunds";
 
 // ── frequency detection ───────────────────────────────────────────────────────
 
@@ -49,6 +50,7 @@ export const subscriptionsDetector: InsightDetector = {
     const byMerchant = new Map<string, { name: string; dates: string[]; amounts: number[]; currency: string | undefined }>();
     for (const txn of expenseTxns) {
       if (!relevantSet.has(txn.txMonth)) continue;
+      if (isRefundTxn(txn)) continue; // a merchant refund is not a recurring charge
       if ((txn.category ?? "").toLowerCase() !== "subscriptions") continue;
       const slug = toSlug(txn.merchant);
       if (!slug) continue;

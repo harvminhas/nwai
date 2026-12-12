@@ -23,6 +23,10 @@ function last4(accountId: string): string {
  * deduplication in extractAllTransactions.
  *
  * Key: last4(accountId) | YYYY-MM-DD | amount (2dp) | normalized descriptor
+ *
+ * A refund (negative amount) gets an extra "refund" token so it never collides
+ * with the original charge of the same size on the same day. Positive amounts
+ * hash exactly as before, so existing fingerprints (rules, links) are stable.
  */
 export function txFingerprint(
   accountId: string,
@@ -35,6 +39,7 @@ export function txFingerprint(
     date.slice(0, 10),
     Math.abs(amount).toFixed(2),
     normDesc(descriptor),
+    ...(amount < 0 ? ["refund"] : []),
   ].join("|");
   return createHash("sha256").update(key).digest("hex");
 }

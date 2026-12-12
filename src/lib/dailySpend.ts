@@ -35,6 +35,7 @@ import {
   resolveSpendingMerchant,
   type MerchantAliasResolver,
 } from "./merchantAliases";
+import { signedSpendAmount } from "./refunds";
 
 export type DailySpendRange = "3m" | "6m" | "12m";
 
@@ -719,7 +720,7 @@ function topMerchants(
       cur.name = name;
       cur.renamed = true;
     }
-    cur.total += Math.abs(txn.amount);
+    cur.total += signedSpendAmount(txn);
     cur.count += 1;
     map.set(slug, cur);
   }

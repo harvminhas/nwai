@@ -13,6 +13,7 @@ import {
   merchantDisplayNamesFromRecords,
 } from "@/lib/merchantAliases";
 import { findDuplicateGroups } from "@/lib/merchantDuplicates";
+import { signedSpendAmount } from "@/lib/refunds";
 
 export const dynamic = "force-dynamic";
 
@@ -107,7 +108,7 @@ export async function GET(req: NextRequest) {
         }
 
         const entry = merchantMap.get(slug)!;
-        const amount = Math.abs(t.amount);
+        const amount = signedSpendAmount(t);
         entry.total += amount;
         entry.txCount += 1;
         entry.names.set(resolvedMerchant, (entry.names.get(resolvedMerchant) ?? 0) + 1);

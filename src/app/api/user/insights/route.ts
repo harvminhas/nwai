@@ -33,6 +33,7 @@ import type { RadarItem, CalendarEvent, FreshnessData, FreshnessState, NetWorthS
 import type { SourceMapping } from "@/lib/sourceMappings";
 import { resolveAccess } from "@/lib/access/resolveAccess";
 import type { UpcomingItem, UpcomingItemType } from "@/lib/expectedUpcoming";
+import { signedSpendAmount, isRefundTxn } from "@/lib/refunds";
 
 export type { UpcomingItem, UpcomingItemType };
 
@@ -424,7 +425,7 @@ export async function GET(req: NextRequest) {
       if (!merchantPatternDates.has(key)) merchantPatternDates.set(key, { dates: [], amounts: [] });
       const entry = merchantPatternDates.get(key)!;
       entry.dates.push(txn.date);
-      if (txn.amount) entry.amounts.push(Math.abs(txn.amount));
+      if (txn.amount && !isRefundTxn(txn)) entry.amounts.push(Math.abs(txn.amount));
     }
   }
 

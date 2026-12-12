@@ -14,6 +14,7 @@ import { resolveAccess } from "@/lib/access/resolveAccess";
 import { getFinancialProfile } from "@/lib/financialProfile";
 import { displayedMerchantName } from "@/lib/merchantAliases";
 import { loadMerchantRenameContext } from "@/app/api/user/merchantRenameContext";
+import { signedSpendAmount } from "@/lib/refunds";
 
 export interface DayStat {
   day: number;           // 1–31
@@ -87,7 +88,7 @@ export async function GET(request: NextRequest) {
     for (const t of expTxns) {
       const day = parseInt(t.date.slice(8, 10), 10);
       if (day < 1 || day > 31) continue;
-      expByDay.set(day, (expByDay.get(day) ?? 0) + Math.abs(t.amount));
+      expByDay.set(day, (expByDay.get(day) ?? 0) + signedSpendAmount(t));
       const name = displayedMerchantName(
         t.merchant ?? "Other",
         renameCtx.aliasResolver,
@@ -95,7 +96,7 @@ export async function GET(request: NextRequest) {
       );
       if (!merchantsByDay.has(day)) merchantsByDay.set(day, new Map());
       const mm = merchantsByDay.get(day)!;
-      mm.set(name, (mm.get(name) ?? 0) + Math.abs(t.amount));
+      mm.set(name, (mm.get(name) ?? 0) + signedSpendAmount(t));
     }
 
     // Build response — all 31 days

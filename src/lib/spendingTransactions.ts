@@ -6,6 +6,7 @@
  */
 
 import { txFingerprint } from "@/lib/txFingerprint";
+import { isRefundTxn, signedSpendAmount } from "@/lib/refunds";
 import {
   displayedMerchantName,
   type MerchantRenameContext,
@@ -15,6 +16,7 @@ export type SpendingListTxnInput = {
   merchant: string;
   date: string;
   amount: number;
+  isRefund?: boolean | null;
   category: string;
   accountSlug: string;
   accountLabel?: string;
@@ -26,7 +28,10 @@ export type SpendingListTxn = {
   date: string;
   merchant: string;
   rawMerchant: string;
+  /** Negative for a merchant refund (it reduces spending). */
   amount: number;
+  /** True when this row is a refund. */
+  isRefund?: boolean;
   category: string;
   accountLabel: string;
   accountSlug: string;
@@ -40,11 +45,12 @@ export function spendingTransactionApiRow(
 ): SpendingListTxn {
   const rawMerchant = tx.merchant;
   return {
-    fingerprint: txFingerprint(tx.accountSlug, tx.date, tx.amount, rawMerchant),
+    fingerprint: txFingerprint(tx.accountSlug, tx.date, signedSpendAmount(tx), rawMerchant),
     date: tx.date,
     merchant: displayedMerchantName(rawMerchant, renameCtx?.aliasResolver, renameCtx?.displayNames),
     rawMerchant,
-    amount: Math.abs(tx.amount),
+    amount: signedSpendAmount(tx),
+    ...(isRefundTxn(tx) ? { isRefund: true as const } : {}),
     category: tx.category,
     accountLabel,
     accountSlug: tx.accountSlug,

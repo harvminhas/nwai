@@ -31,6 +31,11 @@
  *   5. The Daily spend tracker counts only its tracked themes (Eating, Getting
  *      around, Fun & entertainment — or the subset picked); never Housing or
  *      other spending.
+ *   6. Spending is NET of merchant refunds: charges minus refunds. A refund is
+ *      a negative expense (amount < 0, isRefund: true); it reduces the month it
+ *      posts in, in every view (monthly spending, categories, Cash Flow money
+ *      out and leftover, Daily spend, chat). A refund is never added as
+ *      spending (no Math.abs), and it never changes Net savings (balances only).
  *
  * Run alone: npm run test:contracts
  */
@@ -345,5 +350,60 @@ describe("contract: Daily spend tracker covers its tracked themes only", () => {
     });
     const view = buildDailySpendTrackerView(record, { expenseTxns: txns, fxRates: {}, currency: "CAD", today: TODAY });
     expect(view.finishedMonths.map((r) => r.actualMonth)).toEqual([800, 800]);
+  });
+});
+
+// ── 6. Refunds ──────────────────────────────────────────────────────────────
+
+describe("contract: spending is charges minus refunds", () => {
+  /** A merchant refund: negative amount, flagged. Posted in Aug. */
+  function refund(txMonth: string, category: string, amount: number, merchant: string): ExpenseTxnRecord {
+    return { ...expense(txMonth, category, -amount, merchant), isRefund: true } as ExpenseTxnRecord;
+  }
+
+  // Aug counted spending is 2,900. Adding a 1,072.11 Travel charge and the same
+  // 1,072.11 refund changes nothing (+1,072.11 − 1,072.11 = 0 → 2,900), and a
+  // separate 100 refund of a Shopping purchase lowers Aug to 2,900 − 100 = 2,800.
+  const withPair = [
+    ...EXPENSES,
+    expense("2026-08", "Travel", 1072.11, "EXPEDIA"),
+    refund("2026-08", "Travel", 1072.11, "Expedia"),
+  ];
+  const withShoppingRefund = [...withPair, refund("2026-08", "Shopping", 100, "WINNERS")];
+
+  it("a charge and an equal refund net to zero in monthly spending", () => {
+    const spend = computeMonthSpending("2026-08", withPair, { homeCurrency: "CAD", fxRates: {} });
+    expect(spend.total).toBeCloseTo(2900, 6);
+    expect(spend.lines.find((l) => l.category === "Travel")?.amount).toBeCloseTo(0, 6);
+  });
+
+  it("a refund reduces spending by its amount (2,900 − 100 = 2,800)", () => {
+    const spend = computeMonthSpending("2026-08", withShoppingRefund, { homeCurrency: "CAD", fxRates: {} });
+    expect(spend.total).toBeCloseTo(2800, 6);
+    expect(spend.lines.find((l) => l.category === "Shopping")?.amount).toBeCloseTo(0, 6); // 100 − 100
+  });
+
+  it("Cash Flow money out and leftover use the net (2,800 and 6,000 − 2,800 = 3,200)", () => {
+    const cf = getMonthlyCashFlow(cashFlowInputFromProfile(makeProfile(withShoppingRefund)), "2026-08");
+    expect(cf.moneyOut).toBeCloseTo(2800, 6);
+    expect(cf.leftover).toBeCloseTo(3200, 6);
+  });
+
+  it("a refund posted in a later month lowers that month, not the charge's month", () => {
+    const txns = [
+      expense("2026-07", "Travel", 1000, "EXPEDIA"),
+      { ...expense("2026-08", "Travel", -1000, "Expedia"), isRefund: true } as ExpenseTxnRecord,
+    ];
+    expect(computeMonthSpending("2026-07", txns).total).toBeCloseTo(1000, 6);
+    expect(computeMonthSpending("2026-08", txns).total).toBeCloseTo(-1000, 6);
+  });
+
+  it("older rows (positive, no flag) still count as charges", () => {
+    expect(computeMonthSpending("2026-08", EXPENSES).total).toBeCloseTo(2900, 6);
+  });
+
+  it("refunds never change Net savings (balances only)", () => {
+    const refunded = netSavingsWindow(makeProfile(withShoppingRefund), MONTHS);
+    expect(refunded.monthlyBreakdown.map((m) => m.total)).toEqual(NET_BY_MONTH);
   });
 });

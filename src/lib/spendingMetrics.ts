@@ -32,6 +32,7 @@ import { completeMonthsWithData } from "./cashFlowAverage";
 import { toHome } from "./currencyUtils";
 import { getParentCategory } from "./categoryTaxonomy";
 import { resolveDebtServicingKind } from "./debtServicing";
+import { withRefundSign } from "./refunds";
 
 /**
  * Transfers + interest — tested against category OR parent display name.
@@ -145,6 +146,8 @@ export interface TypicalSpend {
  */
 export type SpendingTxnLike = {
   amount: number;
+  /** Merchant refund / reversal: reduces spending (see ./refunds). */
+  isRefund?: boolean | null;
   category?: string;
   merchant?: string;
   debtType?: string;
@@ -181,14 +184,15 @@ export function monthSpendingAmount(txn: SpendingTxnLike, options?: MonthSpendin
   return spendingAmount(txn, options);
 }
 
+/** Signed: positive for a charge, negative for a merchant refund. */
 function spendingAmount(txn: SpendingTxnLike, options?: MonthSpendingOptions): number {
-  const native = Math.abs(txn.amount);
-  if (!options?.homeCurrency && !options?.fxRates) return native;
-  return Math.abs(
+  if (!options?.homeCurrency && !options?.fxRates) return withRefundSign(txn.amount, txn);
+  return withRefundSign(
     toHome(txn.amount, txn.currency, {
       homeCurrency: options.homeCurrency,
       fxRates: options.fxRates,
     }),
+    txn,
   );
 }
 
@@ -274,7 +278,7 @@ export function computeMonthSpending(
       continue;
     }
     const amount = spendingAmount(txn, options);
-    if (amount <= 0) continue;
+    if (amount === 0) continue;
     total += amount;
     const category = (txn.category ?? "Other").trim() || "Other";
     const existing = linesByCategory.get(category);

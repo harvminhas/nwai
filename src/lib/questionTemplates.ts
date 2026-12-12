@@ -12,6 +12,7 @@ import type { FinancialProfileCache } from "./financialProfile";
 import { getCategoryBucket, BUCKET_METADATA } from "./moneyCoachBuckets";
 import { computeMonthSpending } from "./spendingMetrics";
 import { fmt } from "./currencyUtils";
+import { signedSpendAmount } from "./refunds";
 
 export interface QuestionTemplate {
   /** Question patterns that trigger this template */
@@ -172,7 +173,7 @@ export const QUESTION_TEMPLATES: QuestionTemplate[] = [
         const current = byMerchant.get(merchant) || { count: 0, total: 0 };
         byMerchant.set(merchant, {
           count: current.count + 1,
-          total: current.total + Math.abs(txn.amount),
+          total: current.total + signedSpendAmount(txn),
         });
       }
       

@@ -11,6 +11,7 @@ import { getParentCategory } from "./categoryTaxonomy";
 import { fmt } from "./currencyUtils";
 import { debtCategory, debtGroupLabel, type DebtGroup } from "./debtsSummary";
 import type { ManualAsset } from "./types";
+import { signedSpendAmount } from "./refunds";
 
 function displayName(label: string, slug: string): string {
   return resolveAccountDisplayName({ historyLabel: label, fallback: slug }).primary;
@@ -153,14 +154,14 @@ export function computeAccountFlows(
     const row = ensure(t.accountSlug);
     const parent = getParentCategory(t.category ?? "");
     if (parent === "Interest") {
-      row.interestOut += Math.abs(t.amount);
+      row.interestOut += signedSpendAmount(t);
       continue;
     }
     if (parent === "Fees") {
-      row.fees += Math.abs(t.amount);
+      row.fees += signedSpendAmount(t);
       continue;
     }
-    row.withdrawals += Math.abs(t.amount);
+    row.withdrawals += signedSpendAmount(t);
   }
   return map;
 }

@@ -639,7 +639,7 @@ export default function SpendingCategoryPage() {
           </div>
         </div>
         <p className="ml-4 shrink-0 text-sm font-medium text-gray-700 tabular-nums">
-          −{fmtDec(Math.abs(txn.amount), txn.currency, homeCurrency)}
+          {txn.amount < 0 && <span className="mr-1 text-xs font-medium text-emerald-600">Refund</span>}{txn.amount < 0 ? "+" : "−"}{fmtDec(Math.abs(txn.amount), txn.currency, homeCurrency)}
         </p>
       </div>
     );
